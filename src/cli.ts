@@ -176,7 +176,7 @@ class Cli {
     }
 
     /** Compiles a file (or the `--eval` program over it) in a width. */
-    async compileFile(path: string, double: boolean, evals: string[] = [], extra = compilerArgs(this.args)): Promise<Compiled> {
+    async compileFile(path: string, double: boolean, evals: string[] = [], extra = compilerArgs(this.args), poly = false): Promise<Compiled> {
         let code: string;
         try {
             code = this.io.readText(path);
@@ -190,7 +190,7 @@ class Cli {
         const evalProgram = evals.length ? new EvalProgram(code, evals) : null;
         const source = evalProgram ? evalProgram.source() : code;
         try {
-            const factory = await this.compiler.compile(name, source, { double, importDirs, args: extra });
+            const factory = await this.compiler.compile(name, source, { double, importDirs, args: extra, poly });
             return { factory, eval: evalProgram, seconds: factory.compileSeconds };
         } catch (e) {
             let text = (e as Error).message.trim();
@@ -1083,8 +1083,8 @@ class Cli {
         for (const w of poly.warnings) this.io.stderr(`warning: ${w}`);
         if (a.listParams) {
             this.io.stdout(
-                `${poly.voices.length} voice(s), ${poly.inputs} input(s)/voice, ${poly.outputs} output(s), effect: ${
-                    poly.effect ? `yes (${poly.busOutputs} -> ${poly.outputs})` : 'no'
+                `${poly.nvoices} voice(s), ${poly.inputs} input(s)/voice, ${poly.outputs} output(s), effect: ${
+                    poly.hasEffect ? `yes (${poly.busOutputs} -> ${poly.outputs})` : 'no'
                 }`
             );
             this.printControls('path (per voice)', poly.voiceControls(), fmt);
@@ -1271,47 +1271,53 @@ class Cli {
     /** The voices of an instrument and its effect: `--effect FILE`, else the program's own `effect`. */
     private async compilePoly(): Promise<PolyProbe> {
         const a = this.args;
-        const voiceFactory = (await this.compileFile(a.file!, a.double, [], [])).factory;
-        const voices = Array.from({ length: a.nvoices }, () => Probe.instantiate(voiceFactory, a.sr));
-        const busOutputs = voices[0].outputs;
+        const voiceFactory = (await this.compileFile(a.file!, a.double, [], [], true)).factory;
+        const io = (f: Factory) => JSON.parse(f.json) as { inputs: number; outputs: number };
+        const busOutputs = io(voiceFactory).outputs;
         const warnings: string[] = [];
-        let effect: Probe | null = null;
+        let effect: Factory | null = null;
         if (a.effect !== null) {
-            const factory = (await this.compileFile(a.effect, a.double, [], [])).factory;
-            effect = Probe.instantiate(factory, a.sr);
-            if (effect.inputs !== busOutputs) {
+            const factory = (await this.compileFile(a.effect, a.double, [], [], true)).factory;
+            if (io(factory).inputs !== busOutputs) {
                 throw new Error(
-                    `--effect expects ${effect.inputs} input(s) but the poly bus produces ${busOutputs}; channel-arity auto-adaptation is out of scope for this tool, pass a matching effect`
+                    `--effect expects ${io(factory).inputs} input(s) but the poly bus produces ${busOutputs}; channel-arity auto-adaptation is out of scope for this tool, pass a matching effect`
                 );
             }
+            effect = factory;
         } else {
             const source = this.io.readText(a.file!);
             const importDirs = this.io.importDirs(this.compiler, [dirOf(a.file!), ...a.importDirs]);
             const tryCompile = async (code: string) => {
                 try {
-                    return Probe.instantiate(await this.compiler.compile('faustprobe-effect', code, { double: a.double, importDirs }), a.sr);
+                    return await this.compiler.compile('faustprobe-effect', code, { double: a.double, importDirs, poly: true });
                 } catch {
                     return null;
                 }
             };
             const adapted = await tryCompile(adaptedEffectSource(source));
             if (adapted) {
-                if (adapted.inputs === busOutputs) effect = adapted;
+                if (io(adapted).inputs === busOutputs) effect = adapted;
                 else {
                     warnings.push(
-                        `the program's adapted \`effect\` takes ${adapted.inputs} input(s) but a voice has ${busOutputs} output(s): the effect is left out`
+                        `the program's adapted \`effect\` takes ${io(adapted).inputs} input(s) but a voice has ${busOutputs} output(s): the effect is left out`
                     );
                 }
             } else {
                 const bare = await tryCompile(bareEffectSource(source));
                 if (bare) {
                     warnings.push(
-                        `the program's \`effect\` takes ${bare.inputs} input(s) but a voice has ${busOutputs} output(s), which \`poly-dsp.h\`'s adaptor does not reconcile (one count must be a multiple of the other): the effect is left out; pass a matching --effect FILE`
+                        `the program's \`effect\` takes ${io(bare).inputs} input(s) but a voice has ${busOutputs} output(s), which \`poly-dsp.h\`'s adaptor does not reconcile (one count must be a multiple of the other): the effect is left out; pass a matching --effect FILE`
                     );
                 }
             }
         }
-        return new PolyProbe(voices, effect, a.voiceStopLevel, warnings);
+        return PolyProbe.create(this.compiler, voiceFactory, a.nvoices, {
+            effect,
+            sampleRate: a.sr,
+            block: a.block,
+            stopLevel: a.voiceStopLevel,
+            warnings,
+        });
     }
 
     private polyFailureContext(frame: number, fixed: [string, number][], schedule: Schedule, poly: PolyProbe): string {

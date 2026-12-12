@@ -117,3 +117,34 @@ export function installSoundfiles(memory: WebAssembly.Memory, dsp: number, items
     }
     return at;
 }
+
+/**
+ * The same fixture as faustwasm's soundfile data, for the instruments
+ * faustwasm instantiates itself: each part `p` of each soundfile, by its id,
+ * 2 channels of 4096 samples `sin(p + chan + 2*pi*i/4096)` at 44100 Hz.
+ * faustwasm completes the structure with empty parts. The samples are held
+ * in single precision, as faustwasm's `AudioData` holds them.
+ */
+export function soundfileFixtures(items: SoundfileItem[]): Record<string, { sampleRate: number; audioBuffer: Float32Array[] }> {
+    const out: Record<string, { sampleRate: number; audioBuffer: Float32Array[] }> = {};
+    for (const item of items) {
+        soundfilePartIds(item.url).forEach((id, part) => {
+            out[id] ??= {
+                sampleRate: SOUND_SR,
+                audioBuffer: Array.from({ length: SOUND_CHAN }, (_, chan) =>
+                    Float32Array.from({ length: SOUND_LENGTH }, (_, s) => Math.sin(part + chan + (2 * Math.PI * s) / SOUND_LENGTH))
+                ),
+            };
+        });
+    }
+    return out;
+}
+
+/** The part ids of a soundfile URL, as faustwasm splits them (`{'a';'b'}` gives `a`, `b`). */
+function soundfilePartIds(url: string): string[] {
+    return url
+        .replace(/^\{|\}$/g, '')
+        .split(';')
+        .map((s) => (s.length <= 2 ? '' : s.substring(1, s.length - 1)).trim())
+        .filter((s) => s.length > 0);
+}

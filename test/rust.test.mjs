@@ -38,6 +38,9 @@ const CASES = [
     ['tone LUFS sweep', ['--double', '--sr', '48000', '-n', '96000', '--sweep', 'level=-30,-20,-10', '--describe', 'lufs,true-peak', d('tone.dsp')], { rel: 1e-9 }],
     ['synth --nvoices --list-params', ['--nvoices', '4', '--list-params', d('synth.dsp')], { rel: 0 }],
     ['synth --nvoices notes and chord', ['--double', '--nvoices', '4', '-n', '13230', '--quiet', '--note', '60@0..4410', '--chord', '64,67:100@2205..8820', d('synth.dsp')], { rel: 1e-9 }],
+    ['synth --nvoices steals the oldest note', ['--double', '--nvoices', '2', '-n', '30000', '--quiet', '--note', '50@0..2000', '--note', '52@6001..7000', '--chord', '60,64,67:100@12003..25000', d('synth.dsp')], { rel: 1e-9 }],
+    ['synth --nvoices odd block, notes off the grid', ['--double', '--nvoices', '2', '--block', '37', '-n', '9000', '--quiet', '--chord', '60,64,67:90@100..5000', '--at', '3001', 'wet=0.2', d('synth.dsp')], { rel: 1e-9 }],
+    ['synth --nvoices short last block', ['--double', '--nvoices', '3', '-n', '1001', '--quiet', '--chord', '60,64,67:90@10..700', d('synth.dsp')], { rel: 1e-9 }],
     ['synth --nvoices --sweep', ['--double', '--nvoices', '2', '-n', '4000', '--note', '69@0..2000', '--sweep', 'gain=0.25,0.5', '--sweep', 'wet=0.5,1', '--reduce', 'rms', d('synth.dsp')], { rel: 1e-9 }],
     ['synth --nvoices --format json', ['--double', '--nvoices', '3', '-n', '3000', '--note', '57:64@0..1500', '--format', 'json', '--describe', 'attack', d('synth.dsp')], { rel: 1e-9 }],
     ['small.lib --eval', ['--double', '-n', '8', '--eval', 'onepole(0.5)', '--eval', 'pair', d('small.lib')], { rel: 1e-12 }],
@@ -51,8 +54,20 @@ const CASES = [
 /** Whether faust-rs's probe knows the BS.1770 descriptors (from 0.9.8's later builds). */
 const KNOWS_LUFS = RUST !== null && !/unknown descriptor/.test(rust(['-n', '1', '--describe', 'lufs', d('osc.dsp')]).stderr);
 
+/**
+ * Whether faust-rs's probe renders polyphony as faustwasm does (global
+ * allocation date, fade-in, block grid kept): the same faust-rs commit
+ * started refusing a stop level above 0.01.
+ */
+const POLY_AS_FAUSTWASM =
+    RUST !== null &&
+    /voice stop level must be/.test(rust(['--nvoices', '1', '--voice-stop-level', '0.5', '-n', '1', d('synth.dsp')]).stderr);
+
 function skipOf(args) {
     if (!RUST) return 'faust-rs faustprobe is not installed';
+    if (!POLY_AS_FAUSTWASM && args.includes('--nvoices') && !args.includes('--list-params')) {
+        return `${RUST} predates faust-rs's faustwasm polyphony: set FAUSTPROBE_RUST to a newer build`;
+    }
     if (!KNOWS_LUFS && args.some((a) => /lufs|lra|true-peak|sample-peak/.test(a))) {
         return `${RUST} predates the BS.1770 descriptors: set FAUSTPROBE_RUST to a newer build`;
     }

@@ -14,16 +14,15 @@
  * of its choosing.
  */
 
-import { FaustWasmInstantiator } from '@grame/faustwasm/dist/esm/index.js';
-import type { FaustCompiler } from '@grame/faustwasm/dist/esm/index.js';
+import { FaustPolyWebAudioDsp, FaustWasmInstantiator } from '@grame/faustwasm/dist/esm/index.js';
+import type { FaustCompiler, FaustTimedEvent } from '@grame/faustwasm/dist/esm/index.js';
 
 import { ControlMap, type Control, type FaustUIItemLike } from './params.js';
 import { StatsAccumulator, inputSample, type InputMode, type RenderStats } from './render.js';
 import { Schedule, nextBlock } from './schedule.js';
 import { BlockTimer } from './timing.js';
 import type { Samples } from './compare.js';
-import * as poly from './poly.js';
-import { installSoundfiles, soundfileItems } from './soundfile.js';
+import { installSoundfiles, soundfileFixtures, soundfileItems } from './soundfile.js';
 
 /** A compiled program: the wasm module and its JSON description. */
 export interface Factory {
@@ -32,6 +31,8 @@ export interface Factory {
     module: WebAssembly.Module;
     json: string;
     double: boolean;
+    /** Compiled for a `PolyProbe` (`CompileOptions.poly`). */
+    poly: boolean;
     /** faustwasm's key of the compilation (a hash of name, source and options). */
     shaKey: string;
     /** The WebAssembly bytes. */
@@ -48,6 +49,11 @@ export interface CompileOptions {
     importDirs?: string[];
     /** Further compiler options, e.g. `['-ftz', '2']`. */
     args?: string[];
+    /**
+     * For the voices or the effect of a `PolyProbe`: compiled for a memory
+     * the voices, the mixer and the effect share (faustwasm's poly factory).
+     */
+    poly?: boolean;
 }
 
 /** Lines emscripten prints when libfaust throws: noise beside the error itself. */
@@ -115,13 +121,15 @@ export class ProbeCompiler {
         argv.push(...(options.args ?? []));
         if (double) argv.push('-double');
         const started = now();
-        const factory = await quietly(() => this.compiler.createMonoDSPFactory(name, code, argv.join(' ')));
+        const create = options.poly ? this.compiler.createPolyDSPFactory : this.compiler.createMonoDSPFactory;
+        const factory = await quietly(() => create.call(this.compiler, name, code, argv.join(' ')));
         if (!factory) throw new Error(this.compiler.getErrorMessage() || `cannot compile ${name}`);
         return {
             name,
             module: factory.module,
             json: factory.json,
             double,
+            poly: options.poly ?? false,
             shaKey: factory.shaKey,
             code: factory.code,
             compileSeconds: now() - started,
@@ -343,6 +351,9 @@ export class Probe {
     }
 }
 
+/** `poly-dsp.h`'s `VOICE_STOP_LEVEL`: -90 dB. */
+export const DEFAULT_VOICE_STOP_LEVEL = 0.00003162;
+
 /** Where a broadcast write of a polyphonic instrument lands. */
 export type PolyTarget = 'voices' | 'effect';
 
@@ -362,64 +373,109 @@ export interface PolyRenderSpec {
 }
 
 /**
- * A polyphonic instrument: N instances of one voice, the allocation,
- * stealing, legato and reclamation of `poly-dsp.h`, and an optional effect
- * run on the voices' mix. A port of faust-rs's `PolyProbe`.
+ * A polyphonic instrument rendered by faustwasm's `FaustPolyWebAudioDsp`:
+ * the voice allocation of `poly-dsp.h` (free voices first, then the oldest
+ * releasing voice, then the oldest playing one, by a global allocation
+ * date), stolen voices crossfaded over a whole block, a released voice freed
+ * once its RMS over a block falls under the stop level, and an optional
+ * effect run on the voices' mix.
+ *
+ * The render keeps a grid of blocks of the size given at creation; a note or
+ * a control write cuts its block into slices (faustwasm's timed events), so
+ * it lands on its exact frame without moving the grid. The last block is
+ * computed whole and cut.
  */
 export class PolyProbe {
-    readonly voices: { probe: Probe; paths: poly.VoiceControlPaths }[];
-    private state: poly.PolyState;
     readonly inputs: number;
     readonly busOutputs: number;
     readonly outputs: number;
-    readonly sampleRate: number;
+    readonly double: boolean;
+    readonly hasEffect: boolean;
+    private readonly voiceMap: ControlMap;
+    private readonly effectMap: ControlMap | null;
+    private readonly dsp: FaustPolyWebAudioDsp;
+    private readonly inBuffers: (Float32Array | Float64Array)[];
+    private readonly outBuffers: (Float32Array | Float64Array)[];
 
-    constructor(
-        voices: Probe[],
-        readonly effect: Probe | null,
-        readonly stopLevel: number = poly.DEFAULT_VOICE_STOP_LEVEL,
-        readonly warnings: string[] = []
+    private constructor(
+        readonly nvoices: number,
+        readonly sampleRate: number,
+        readonly block: number,
+        readonly stopLevel: number,
+        readonly warnings: string[],
+        voice: Factory,
+        effect: Factory | null,
+        mixer: WebAssembly.Module
     ) {
-        if (voices.length === 0) throw new Error('nvoices must be at least 1');
-        this.voices = voices.map((probe) => ({
-            probe,
-            paths: poly.extractPaths(probe.controls.list().map((c) => c.path)),
-        }));
-        this.state = new poly.PolyState(voices.length);
-        this.inputs = voices[0].inputs;
-        this.busOutputs = voices[0].outputs;
-        this.outputs = effect ? effect.outputs : this.busOutputs;
-        this.sampleRate = voices[0].sampleRate;
+        const voiceJson = JSON.parse(voice.json);
+        const effectJson = effect ? JSON.parse(effect.json) : null;
+        this.double = voice.double;
+        this.inputs = voiceJson.inputs;
+        this.busOutputs = voiceJson.outputs;
+        this.outputs = effectJson ? effectJson.outputs : this.busOutputs;
+        this.hasEffect = effect !== null;
+        this.voiceMap = ControlMap.fromUI(voiceJson.ui as FaustUIItemLike[], this.double);
+        this.effectMap = effectJson ? ControlMap.fromUI(effectJson.ui as FaustUIItemLike[], this.double) : null;
+        const soundfiles = soundfileFixtures([...soundfileItems(voiceJson.ui), ...(effectJson ? soundfileItems(effectJson.ui) : [])]);
+        const loose = (f: Factory) => ({ module: f.module, json: f.json, code: f.code, shaKey: f.shaKey, soundfiles }) as any;
+        this.dsp = hushed(() => {
+            const instance = FaustWasmInstantiator.createSyncPolyDSPInstance(loose(voice), mixer, nvoices, effect ? loose(effect) : undefined);
+            return new FaustPolyWebAudioDsp(instance, sampleRate, this.double ? 8 : 4, block, soundfiles, stopLevel);
+        });
+        this.dsp.start();
+        const Typed = this.double ? Float64Array : Float32Array;
+        this.inBuffers = Array.from({ length: this.inputs }, () => new Typed(block));
+        this.outBuffers = Array.from({ length: this.outputs }, () => new Typed(block));
     }
 
-    get double(): boolean {
-        return this.voices[0].probe.double;
+    /**
+     * `nvoices` voices of `voice`, and `effect` on their mix, rendered in
+     * blocks of `block` frames. The stop level must be in ]0, 0.01], as
+     * `poly-dsp.h` and faustwasm accept it.
+     */
+    static create(
+        compiler: ProbeCompiler,
+        voice: Factory,
+        nvoices: number,
+        options: { effect?: Factory | null; sampleRate: number; block: number; stopLevel?: number; warnings?: string[] }
+    ): PolyProbe {
+        if (!(nvoices >= 1)) throw new Error('nvoices must be at least 1');
+        for (const f of [voice, options.effect]) {
+            if (f && !f.poly) {
+                throw new Error('the voices and the effect of a PolyProbe are compiled with `{ poly: true }`');
+            }
+        }
+        const block = Math.max(Math.floor(options.block), 1);
+        const stopLevel = options.stopLevel ?? DEFAULT_VOICE_STOP_LEVEL;
+        if (!(stopLevel > 0 && stopLevel <= 0.01)) {
+            throw new Error(`the voice stop level must be in ]0, 0.01] (up to -40 dB), not ${stopLevel}`);
+        }
+        const effect = options.effect ?? null;
+        if (effect && effect.double !== voice.double) throw new Error('the effect and the voices must be compiled in the same precision');
+        const { mixerModule } = compiler.compiler.getSyncInternalMixerModule(voice.double);
+        return new PolyProbe(nvoices, options.sampleRate, block, stopLevel, options.warnings ?? [], voice, effect, mixerModule);
     }
 
     voiceControls(): ControlMap {
-        return this.voices[0].probe.controls;
+        return this.voiceMap;
     }
 
     activeVoiceCount(): number {
-        return this.state.activeCount();
+        return this.dsp.getNumActiveVoices();
     }
 
-    voiceStates(): readonly poly.VoiceState[] {
-        return this.state.voices;
-    }
-
-    /** Clears every voice and the effect; every voice is free again. */
+    /** Clears every voice and the effect, puts the controls back to their initial values; every voice is free again. */
     reset(): void {
-        for (const v of this.voices) v.probe.reset();
-        this.effect?.reset();
-        this.state = new poly.PolyState(this.voices.length);
+        hushed(() => this.dsp.allNotesOff(true));
+        this.dsp.instanceClear();
+        this.dsp.instanceResetUserInterface();
     }
 
     /** Where `query` lands (every voice, the effect, or both), and the value each write applies. */
     checkWrite(query: string, value: number): { target: PolyTarget; write: import('./params.js').Write }[] {
         const maps: [PolyTarget, ControlMap | null][] = [
-            ['voices', this.voices[0].probe.controls],
-            ['effect', this.effect ? this.effect.controls : null],
+            ['voices', this.voiceMap],
+            ['effect', this.effectMap],
         ];
         const writes: { target: PolyTarget; write: import('./params.js').Write }[] = [];
         for (const [target, controls] of maps) {
@@ -436,104 +492,65 @@ export class PolyProbe {
 
     /** Writes a control on every voice and on the effect, where it resolves. */
     setAll(query: string, value: number): void {
-        for (const { target, write } of this.checkWrite(query, value)) {
-            if (target === 'voices') for (const v of this.voices) v.probe.setExact(write.control.path, write.applied);
-            else this.effect?.setExact(write.control.path, write.applied);
-        }
+        for (const { write } of this.checkWrite(query, value)) this.dsp.setParamValue(write.control.path, write.applied);
     }
 
-    keyOn(pitch: number, velocity: number): number {
-        const [voice, write] = this.state.keyOn(pitch, velocity, this.voices[0].paths.keyFun, this.voices[0].paths.velFun);
-        if (write) applyWrite(this.voices[voice], write);
-        return voice;
+    keyOn(pitch: number, velocity: number): void {
+        hushed(() => this.dsp.keyOn(0, pitch, velocity));
     }
 
-    keyOff(pitch: number, hard = false): number | null {
-        const r = this.state.keyOff(pitch, hard);
-        if (!r) return null;
-        applyWrite(this.voices[r[0]], r[1]);
-        return r[0];
+    keyOff(pitch: number): void {
+        hushed(() => this.dsp.keyOff(0, pitch, 0));
     }
 
     /** Renders the instrument; notes and control writes land on their exact frame. */
     render(spec: PolyRenderSpec, onFrame?: (frame: number, samples: Float64Array) => void): RenderStats {
+        if (Math.max(spec.block, 1) !== this.block) throw new Error(`this instrument renders blocks of ${this.block} frames, not ${spec.block}`);
         const acc = new StatsAccumulator(this.outputs, spec.skip, spec.limit ?? null, this.double);
-        const block = Math.max(spec.block, 1);
         const timer = spec.time ? new BlockTimer(this.sampleRate) : null;
         const frame = new Float64Array(this.outputs);
-        let written = 0;
-        while (written < spec.frames) {
-            for (const event of spec.schedule.at(written)) {
-                if (event.kind === 'note-on') this.keyOn(event.pitch, event.velocity);
-                else if (event.kind === 'note-off') this.keyOff(event.pitch, false);
-                else this.setAll(event.path, event.value);
+        const events = spec.schedule.all().filter(([at]) => at < spec.frames);
+        let next = 0;
+        for (let start = 0; start < spec.frames; start += this.block) {
+            const n = Math.min(this.block, spec.frames - start);
+            const due: FaustTimedEvent[] = [];
+            while (next < events.length && events[next][0] < start + this.block) {
+                const [at, event] = events[next++];
+                const apply =
+                    event.kind === 'note-on'
+                        ? () => this.keyOn(event.pitch, event.velocity)
+                        : event.kind === 'note-off'
+                          ? () => this.keyOff(event.pitch)
+                          : () => this.setAll(event.path, event.value);
+                due.push({ frame: at - start, apply });
             }
-            const n = nextBlock(spec.schedule, block, spec.frames, written);
-            const inputs = Array.from({ length: this.inputs }, (_, ch) => {
-                const a = new Float64Array(n);
-                for (let j = 0; j < n; j++) a[j] = inputSample(spec.input, ch, written + j, this.sampleRate);
-                return a;
-            });
+            for (let ch = 0; ch < this.inputs; ch++) {
+                const buffer = this.inBuffers[ch];
+                for (let j = 0; j < this.block; j++) buffer[j] = inputSample(spec.input, ch, start + j, this.sampleRate);
+            }
             timer?.start();
-            const out = this.computeWithInputs(inputs, n);
-            timer?.record(written, n);
+            this.dsp.compute(this.inBuffers as Float32Array[], this.outBuffers as Float32Array[], due.length ? due : undefined);
+            timer?.record(start, n);
             for (let j = 0; j < n; j++) {
-                for (let ch = 0; ch < this.outputs; ch++) frame[ch] = out[ch][j];
-                acc.push(written + j, frame);
-                if (onFrame && written + j >= spec.skip) onFrame(written + j, frame);
+                for (let ch = 0; ch < this.outputs; ch++) frame[ch] = this.outBuffers[ch][j];
+                acc.push(start + j, frame);
+                if (onFrame && start + j >= spec.skip) onFrame(start + j, frame);
             }
-            written += n;
         }
         const stats = acc.finish();
         stats.timing = timer ? timer.finish() : null;
         return stats;
     }
-
-    /** One block: the playing voices, their mix, the effect. */
-    computeWithInputs(inputs: Float64Array[], frames: number): Float64Array[] {
-        const mixed = Array.from({ length: this.busOutputs }, () => new Float64Array(frames));
-        for (let i = 0; i < this.voices.length; i++) {
-            const cur = this.state.voices[i].curNote;
-            if (cur === poly.FREE_VOICE) continue;
-            const out = cur === poly.LEGATO_VOICE ? this.computeLegato(i, frames, inputs) : this.voices[i].probe.computeRaw(inputs, frames);
-            const level = poly.mixCheckVoice(out, mixed);
-            this.state.recordLevel(i, level, this.stopLevel);
-        }
-        return this.effect ? this.effect.computeRaw(mixed, frames) : mixed;
-    }
-
-    private computeLegato(voice: number, frames: number, inputs: Float64Array[]): Float64Array[] {
-        const v = this.voices[voice];
-        for (const path of v.paths.gate) v.probe.setExact(path, 0);
-        const half = Math.floor(frames / 2);
-        const rest = frames - half;
-        const first = v.probe.computeRaw(
-            inputs.map((c) => c.subarray(0, half)),
-            half
-        );
-        applyWrite(v, this.state.applyLegato(voice, v.paths.keyFun, v.paths.velFun));
-        const second = v.probe.computeRaw(
-            inputs.map((c) => c.subarray(half, half + rest)),
-            rest
-        );
-        const joined = first.map((c, ch) => {
-            const all = new Float64Array(frames);
-            all.set(c, 0);
-            all.set(second[ch], half);
-            return all;
-        });
-        poly.fadeOut(joined, half);
-        return joined;
-    }
 }
 
-function applyWrite(voice: { probe: Probe; paths: poly.VoiceControlPaths }, write: poly.VoiceWrite): void {
-    if (write.kind === 'key-on') {
-        for (const p of voice.paths.freq) voice.probe.setExact(p, write.freq);
-        for (const p of voice.paths.gate) voice.probe.setExact(p, 1);
-        for (const p of voice.paths.gain) voice.probe.setExact(p, write.gain);
-    } else {
-        for (const p of voice.paths.gate) voice.probe.setExact(p, 0);
+/** Runs `work` without the progress lines faustwasm prints on `console.log` (stolen voices, soundfiles). */
+function hushed<T>(work: () => T): T {
+    const log = console.log;
+    console.log = () => {};
+    try {
+        return work();
+    } finally {
+        console.log = log;
     }
 }
 

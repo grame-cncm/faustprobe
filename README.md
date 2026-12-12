@@ -111,7 +111,7 @@ Lower level, the pieces are exported one by one:
 |---|---|
 | `ProbeCompiler` | `compile(name, code, {double, importDirs, args})`, `writeFiles(dir, files)` into libfaust's virtual FS |
 | `Probe` | one instance: `set`, `reset`, `render(spec, onFrame)`, `collect`, `bargraphs()`, `controls` |
-| `PolyProbe` | N voices + effect, the allocation of `poly-dsp.h`: `keyOn`, `keyOff`, `setAll`, `render` |
+| `PolyProbe` | N voices + effect, faustwasm's `FaustPolyWebAudioDsp` (`PolyProbe.create`, voices and effect compiled with `{ poly: true }`): `keyOn`, `keyOff`, `setAll`, `render` |
 | `runCli(argv, compiler, io)` | the command over any `CliIO` (stdout, stderr, file access) |
 | `describe`, `parseDescriptors` | loudness, attack, decay, sustain, centroid, width, lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak |
 | `bs1770`, `spectrum`, `freqresp` | K-weighting, gating, true peak; FFT, f0, SFDR, THD; transfer function from an impulse response and the linearity checks |
@@ -132,7 +132,7 @@ Lower level, the pieces are exported one by one:
 | | `--check determinism` | partly: a second compilation (faustwasm's factory cache cleared) rendered by a fresh instance in the same process; faust-rs renders in an independent process |
 | Failures | `--fail-above`, the non-finite report with the controls written by then | ported |
 | Output | `--out FILE.npy\|.wav\|.f64\|.f32` | ported |
-| Polyphony | `--nvoices`, `--note`, `--chord`, `--effect`, `--voice-stop-level`, the program's own `effect` | ported (poly-dsp.h's allocation, legato, stealing, release) |
+| Polyphony | `--nvoices`, `--note`, `--chord`, `--effect`, `--voice-stop-level`, the program's own `effect` | ported: faustwasm's polyphonic DSP renders them (below) |
 | Programs | `--eval EXPR` (repeatable), `-I`, `--process-name` / `-pn` | ported |
 | Protocol | `--protocol impulse-test` | ported (with faust-rs's soundfile fixture) |
 | Cost | `--time` | ported, but it times the WebAssembly engine of the host, not the Cranelift JIT: the numbers are not comparable with faust-rs's |
@@ -170,6 +170,22 @@ Measured on faust-rs's own snapshot corpus (371 recorded runs, replayed with
     1.7e-6 in single precision).
   - 9 runs where clap's text differs: `--help`, `--version`, the `Usage:` line of
     a usage error, the "did you mean" tip.
+
+**Polyphony is faustwasm's.** `--nvoices` compiles the voices and the effect
+as faustwasm's polyphonic factories and renders them with
+`FaustPolyWebAudioDsp`, whose `compute` takes the notes and writes as timed
+events: the block grid of `--block` frames is kept and a block is cut at its
+events, so a note lands on its exact frame. The allocation, the stealing (the
+voice allocated longest ago, on one clock for the instrument, as `poly-dsp.h`),
+the crossfade of a stolen voice over the next block (faded out, then in), and
+the release of a voice at the end of a block on its loudest slice are
+faustwasm's. faust-rs renders the same way since `d1cd32ad`, sample for sample
+up to the rounding of `Math`. Before, this package ported an older
+`poly-dsp.h` (`src/poly.ts`): the date was counted per voice, a stolen voice
+only faded out, and the grid restarted at each event. `--voice-stop-level`
+must be in ]0, 0.01], as faustwasm requires. A voice with inputs that is stolen
+reads the second half of the block's inputs on its second half from faustwasm
+0.24.0 on; the published 0.23.3 gives it the first half twice.
 
 **Time invariance over long shifts.** One shift of 37 frames (a quarter of
 the window when it is shorter) does not see a slow modulation move, least of
@@ -210,8 +226,11 @@ faustwasm's public pieces only:
   scheduled event, so `--at` is sample-accurate.
 - It writes controls with `setParamValue` and reads bargraphs with
   `getParamValue` after each block.
-- Polyphony is N instances (one memory each) plus an effect instance, mixed by a
-  port of `poly-dsp.h`'s voice allocation. The program's own `effect` is
+- Polyphony is faustwasm's own: `createPolyDSPFactory` for the voices and the
+  effect, the internal mixer module, `createSyncPolyDSPInstance` and
+  `FaustPolyWebAudioDsp`, whose `compute` takes the notes and writes as timed
+  events (`FaustTimedEvent`). Its `keyOn` and `keyOff` log to `console.log`,
+  which the probe silences around them. The program's own `effect` is
   compiled by wrapping the source in `environment{...}`, as faust-rs does.
 - Soundfiles get faust-rs's fixture (`sin(part + chan + 2πi/4096)`), written
   into the module's memory in faustwasm's `Soundfile` layout.
@@ -224,7 +243,7 @@ faustwasm's public pieces only:
 ## Proposals for faustwasm and libfaust
 
 What would let this package drop its workarounds, or reach the parts that are
-not portable (no change was made to faustwasm):
+not portable. The first two are in faustwasm 0.24.0:
 
 1. **An offline renderer with double buffers and timed events.** For example
    `FaustOfflineProcessor.render(inputs, frames, { events, blockSize, onBlock })`:
@@ -232,10 +251,13 @@ not portable (no change was made to faustwasm):
    - sample-accurate control changes;
    - a per-block callback to read bargraphs.
 
-   The newer `FaustTimedEvent` work points that way.
-2. **An offline polyphonic renderer.** `FaustPolyDspGenerator` exists for Web
-   Audio only; an offline `keyOn`/`keyOff` render with the allocation of
-   `poly-dsp.h` would replace the port in `src/poly.ts`.
+   Done in faustwasm 0.24.0: `FaustOfflineProcessor.render(inputs, length,
+   { events, onBlock })`. The mono probe still drives `compute` itself, as
+   0.24.0 is not published yet.
+2. **An offline polyphonic renderer.** Done: faustwasm's
+   `FaustPolyWebAudioDsp` renders offline, with timed `keyOn`/`keyOff`, and the
+   probe uses it, which replaced the port in `src/poly.ts`. faustwasm 0.24.0
+   also fixes the inputs of a stolen voice (above).
 3. **A documented memory layout.** Expose where the DSP structure ends and
    provide a buffer allocator, so that a host does not have to replicate
    `FaustMonoWebAudioDsp`'s layout to drive `compute` itself.

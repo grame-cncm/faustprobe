@@ -64,7 +64,8 @@ export async function measure(compiler: ProbeCompiler, request: MeasureRequest):
         compiler.writeFiles(dir, request.libraries);
         importDirs.push(dir);
     }
-    const factory = await compiler.compile(request.name ?? 'dsp', request.code, { double: !request.single, importDirs });
+    const nvoices = request.nvoices ?? 0;
+    const factory = await compiler.compile(request.name ?? 'dsp', request.code, { double: !request.single, importDirs, poly: nvoices > 0 });
     const input = typeof request.input === 'string' ? parseInput(request.input) : (request.input ?? ({ kind: 'impulse' } as InputMode));
     const schedule = new Schedule();
     for (const [frame, path, value] of request.at ?? []) {
@@ -89,10 +90,8 @@ export async function measure(compiler: ProbeCompiler, request: MeasureRequest):
     let outputs: number;
     let bargraphs: Record<string, number> = {};
     let activeVoices: number | undefined;
-    const nvoices = request.nvoices ?? 0;
     if (nvoices > 0) {
-        const voices = Array.from({ length: nvoices }, () => Probe.instantiate(factory, sr));
-        const poly = new PolyProbe(voices, null, 0.00003162, []);
+        const poly = PolyProbe.create(compiler, factory, nvoices, { sampleRate: sr, block: request.block ?? 64 });
         for (const [q, v] of Object.entries(request.set ?? {})) poly.setAll(q, v);
         inputs = poly.inputs;
         outputs = poly.outputs;

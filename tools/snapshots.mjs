@@ -24,7 +24,12 @@ const opt = (name) => {
 const show = argv.includes('--show') ? (argv.splice(argv.indexOf('--show'), 1), true) : false;
 const filter = opt('--filter');
 const reportPath = opt('--json');
-const faustRs = path.resolve(argv[0] ?? process.env.FAUST_RS ?? '/Users/letz/Developpements/RUST/faust-rs');
+const faustRsDir = argv[0] ?? process.env.FAUST_RS;
+if (!faustRsDir) {
+    console.error('usage: node tools/snapshots.mjs FAUST_RS_DIR [--filter SUBSTRING] [--json REPORT] [--show] (or FAUST_RS=DIR)');
+    process.exit(2);
+}
+const faustRs = path.resolve(faustRsDir);
 const crate = path.join(faustRs, 'crates/cranelift-ffi');
 const expectedDir = path.join(crate, 'tests/output/expected');
 

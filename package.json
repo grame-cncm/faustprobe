@@ -38,6 +38,12 @@
     "probe"
   ],
   "author": "GRAME",
+  "homepage": "https://github.com/grame-cncm/faustprobe#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/grame-cncm/faustprobe.git"
+  },
+  "bugs": "https://github.com/grame-cncm/faustprobe/issues",
   "license": "LGPL-2.1",
   "engines": {
     "node": ">=18"

@@ -16,7 +16,7 @@ mostly work with the other.
   browser.
 - **CLI**: `faustprobe`, on Node ≥ 18.
 
-Status: local prototype (0.1.0), not published.
+Status: prototype (0.1.0), not published on npm yet.
 
 ## Install
 

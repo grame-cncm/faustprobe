@@ -16,18 +16,28 @@ mostly work with the other.
   browser.
 - **CLI**: `faustprobe`, on Node ≥ 18.
 
-Status: prototype (0.1.0), not published on npm yet.
+Status: prototype (0.1.0).
 
 ## Install
 
 ```bash
-npm install          # @grame/faustwasm 0.23.3, TypeScript
-npm run build        # dist/
+npm install @grame/faustprobe        # the library and the command
+npx faustprobe --help                # the command, without installing it
+npm install -g @grame/faustprobe     # `faustprobe` on the PATH
+```
+
+It needs Node 18 or later, and brings `@grame/faustwasm` (libfaust in WebAssembly, with the
+Faust libraries): no native Faust install.
+
+From the sources:
+
+```bash
+npm install          # @grame/faustwasm 0.23.3, TypeScript; builds dist/
 npm test             # unit tests, and comparisons with faust-rs's faustprobe if installed
 ```
 
 Run the command with `node bin/faustprobe.js ...`, or `npm link` to get `faustprobe` on the
-PATH.
+PATH. `npm publish` runs the tests first (`prepublishOnly`).
 
 ## CLI
 

@@ -855,6 +855,7 @@ class Cli {
         const labels = await this.outputLabels(compiled, probe.outputs);
         const hz = fr.frequencies(grid);
         const shift = fr.shiftFor(a.render);
+        const longShifts = fr.longShiftsFor(a.render);
         const points = cartesian(axes);
 
         const renderTaps = (point: Point, taps: [number, number][], time: boolean): [RenderStats, Samples] => {
@@ -874,6 +875,7 @@ class Cli {
             set: [string, number][];
             stats: RenderStats;
             deviations: [fr.Property, number][];
+            longDeviation: number;
             responses: fr.ResponsePoint[][];
             tails: (number | null)[];
         }
@@ -893,18 +895,25 @@ class Cli {
                 );
             }
             const deviations: [fr.Property, number][] = [];
-            for (const property of fr.PROPERTIES) {
-                const [, answer] = renderTaps(point, fr.taps(property, shift), false);
-                const comparison = compare(answer, fr.expected(property, h, shift), { abs: 0, rel: tolerance });
+            // the three checks, then time invariance again over long shifts (a slow modulation)
+            const checks: [fr.Property, number][] = [...fr.PROPERTIES.map((p): [fr.Property, number] => [p, shift]), ...longShifts.map((l): [fr.Property, number] => ['time_invariance', l])];
+            let longDeviation = 0;
+            for (const [property, by] of checks) {
+                const long = by !== shift;
+                const [, answer] = renderTaps(point, fr.taps(property, by), false);
+                const comparison = compare(answer, fr.expected(property, h, by), { abs: 0, rel: tolerance });
                 const fb = firstBeyond(comparison);
                 if (fb) {
                     let error = `--freqresp: ${at}the program is not linear and time-invariant: its impulse response has no transfer function to give\n  ${fr.violation(
                         property,
                         a.settle,
-                        shift
+                        by
                     )}\n  first: frame ${fb[1].frame}, out${fb[0]}: ${fmt.sample(fb[1].value)} where ${fmt.sample(
                         fb[1].reference
                     )} was expected (tolerance ${lowerExpF64(tolerance)} of the peak)\n  usual cause: ${fr.usualCause(property)}`;
+                    if (long) {
+                        error += `\n  a shift of ${shift} frames did not see it change: a slow modulation, or one near its peak or its trough at frame ${a.settle}`;
+                    }
                     const [silence] = renderTaps(point, [], false);
                     let loudest = 0;
                     let peak = 0;
@@ -924,7 +933,9 @@ class Cli {
                         '\n  a program that is not linear is measured at one level and one frequency at a time: --in sine:HZ --skip N --reduce rms';
                     throw new Error(error);
                 }
-                deviations.push([property, Math.max(0, ...comparison.channels.map(([, d]) => d.maxRel))]);
+                const deviation = Math.max(0, ...comparison.channels.map(([, d]) => d.maxRel));
+                if (long) longDeviation = Math.max(longDeviation, deviation);
+                else deviations.push([property, deviation]);
             }
             if (stats.timing) {
                 if (total) absorb(total, stats.timing);
@@ -934,6 +945,7 @@ class Cli {
                 set,
                 stats,
                 deviations,
+                longDeviation,
                 responses: h.channels.map((c) => fr.response(c, a.sr, hz)),
                 tails: h.channels.map((c) => fr.tailEnergyFraction(c)),
             });
@@ -955,6 +967,10 @@ class Cli {
             const runs: Json[] = measured.map((r, i) => {
                 const linearity: { [k: string]: Json } = { tolerance: f64(tolerance), shift };
                 for (const [p, w] of r.deviations) linearity[p] = f64(w);
+                if (longShifts.length) {
+                    linearity['long_shifts'] = longShifts;
+                    linearity['time_invariance_long'] = f64(r.longDeviation);
+                }
                 const run: { [k: string]: Json } = {
                     set: Object.fromEntries(r.set.map(([q, v]) => [q, f64(v)])),
                     linearity,

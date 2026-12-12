@@ -117,7 +117,7 @@ Lower level, the pieces are exported one by one:
 | Bargraphs | `--bargraphs`, the `# bargraph` lines | ported (read after every block, as faust-rs) |
 | Sweeps | `--sweep` (cartesian), `--points FILE`, `--reduce rms\|peak\|energy\|dc\|f0\|sfdr\|thd`, `--f0` | ported |
 | Descriptors | `--describe` (loudness, attack, decay[:DB], sustain:A..B, centroid, width, lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak), `--describe-hop`, `--describe-fft`, `--lufs-weights` | ported |
-| Frequency response | `--freqresp N[:FMIN:FMAX]`, `--settle`, `--linearity-tolerance`, with the homogeneity / time-invariance / superposition checks | ported |
+| Frequency response | `--freqresp N[:FMIN:FMAX]`, `--settle`, `--linearity-tolerance`, with the homogeneity / time-invariance / superposition checks | ported, with a second time-invariance check over long shifts (below) |
 | Verification | `--compare`, `--ref`, `--set-a`, `--set-b`, `--tolerance`, `--rel-tolerance`, `--compare-outputs`, `--check block[=N,..]\|reset\|width\|all` | ported |
 | | `--check determinism` | partly: a second compilation (faustwasm's factory cache cleared) rendered by a fresh instance in the same process; faust-rs renders in an independent process |
 | Failures | `--fail-above`, the non-finite report with the controls written by then | ported |
@@ -139,10 +139,10 @@ Lower level, the pieces are exported one by one:
 Measured on faust-rs's own snapshot corpus (370 recorded runs, replayed with
 `node tools/snapshots.mjs`) and with `npm test`.
 
-- **190 runs identical** byte for byte, **88 identical but for the last digits**
+- **189 runs identical** byte for byte, **83 identical but for the last digits**
   (within faust-rs's own cross-platform tolerance, 1e-9 relative / 1e-12
   absolute).
-- The 92 others:
+- The 98 others:
   - 44 `--train` / `--fd-check` runs: not portable.
   - 16 programs that use the `upsampling` / `downsampling` primitives, which
     are faust-rs extensions libfaust 2.95.5 does not have.
@@ -155,11 +155,30 @@ Measured on faust-rs's own snapshot corpus (370 recorded runs, replayed with
     control zones in single precision even in a double program, faustwasm's
     `-double` makes them double, so a step of 0.01 lists as `0.01` instead of
     `0.009999999776482582`, and `--check width` measures slightly different gaps.
-  - 3 `--freqresp` runs whose numbers differ at the level of rounding noise (a
+  - 2 `--freqresp` runs whose numbers differ at the level of rounding noise (a
     stop band at -340 dB instead of -327 dB, a deviation of 1.3e-6 instead of
     1.7e-6 in single precision).
+  - 7 `--freqresp` runs changed on purpose by the long-shift check: 6 JSON
+    outputs that carry its two fields, and `fr_smoo_settle`, a `si.smoo` gain
+    in double precision that `--settle 20000` leaves still moving by 1.2e-9
+    (above the 1e-9 tolerance): refused here, accepted by faust-rs; it passes
+    with `--settle 30000`.
   - 9 runs where clap's text differs: `--help`, `--version`, the `Usage:` line of
     a usage error, the "did you mean" tip.
+
+**Time invariance over long shifts.** faust-rs checks time invariance with one
+shift of 37 frames (a quarter of the window when it is shorter). A slow
+modulation does not move in 37 frames, least of all near its peak or its
+trough: a lowpass swept by a 0.5 Hz LFO, measured after half a second of
+`--settle` at 48 kHz, passed as linear and time-invariant. This port checks time
+invariance again with two long shifts, 23.71 % and 41.29 % of the window
+(non-round fractions, so that common LFO rates come back to another phase),
+after the three checks of faust-rs, so that every refusal faust-rs makes keeps
+its text. A refusal by a long shift adds the line `a shift of 37 frames did not
+see it change`; the JSON `linearity` object gains `long_shifts` and
+`time_invariance_long` (the largest deviation over them). The text output of a
+program that passes is unchanged. A window too short for a long shift longer
+than the short one (under 161 frames) has none. To be proposed to faust-rs.
 
 Why numbers differ in their last digits:
 
@@ -244,6 +263,9 @@ not portable (no change was made to faustwasm):
   - `test/unit.test.mjs`: number formats, BS.1770 on reference signals (997 Hz
     at 0 dBFS reads -3.01 LUFS; -20 dBFS stereo reads -20 LUFS; loudness range of
     two levels 10 dB apart), true peak, parsers, audio files.
+  - `test/freqresp.test.mjs`: the long shifts of the time-invariance check; a
+    lowpass swept by a slow LFO caught at its peak (`test/dsp/slow_lfo.dsp`) is
+    refused; a linear filter passes and reports them.
   - `test/rust.test.mjs`: 28 commands run by both probes (oscillators, filters
     with `--freqresp`, envelopes with `--describe`, LUFS, polyphonic notes and
     chords, `--eval`, errors), compared number by number. faust-rs's probe is
@@ -254,7 +276,7 @@ not portable (no change was made to faustwasm):
   report).
 
 The test programs in `test/dsp/` are written for this package and need no
-library, except `adsr.dsp` (`stdfaust.lib`).
+library, except `adsr.dsp` and `slow_lfo.dsp` (`stdfaust.lib`).
 
 ## License
 

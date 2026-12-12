@@ -113,6 +113,22 @@ export function shiftFor(frames: number): number {
     return Math.max(Math.min(37, Math.floor(frames / 4)), 1);
 }
 
+/**
+ * Delays of the second time-invariance check: non-round fractions of the window, so that a slow
+ * modulation which the short shift does not see move (an LFO near its peak or its trough) is at
+ * another phase, and so that common LFO rates do not come back to the same phase. Only those
+ * longer than the short shift; none when the window is too short for them.
+ */
+export function longShiftsFor(frames: number): number[] {
+    const short = shiftFor(frames);
+    const out: number[] = [];
+    for (const f of [0.2371, 0.4129]) {
+        const s = Math.floor(frames * f);
+        if (s > short && !out.includes(s)) out.push(s);
+    }
+    return out;
+}
+
 export type Property = 'homogeneity' | 'time_invariance' | 'superposition';
 
 export const PROPERTIES: Property[] = ['homogeneity', 'time_invariance', 'superposition'];

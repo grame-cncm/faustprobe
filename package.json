@@ -54,7 +54,7 @@
     "node": ">=18"
   },
   "dependencies": {
-    "@grame/faustwasm": "0.23.3"
+    "@grame/faustwasm": "0.24.0"
   },
   "devDependencies": {
     "@types/node": "^22",

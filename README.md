@@ -184,8 +184,8 @@ up to the rounding of `Math`. Before, this package ported an older
 `poly-dsp.h` (`src/poly.ts`): the date was counted per voice, a stolen voice
 only faded out, and the grid restarted at each event. `--voice-stop-level`
 must be in ]0, 0.01], as faustwasm requires. A voice with inputs that is stolen
-reads the second half of the block's inputs on its second half from faustwasm
-0.24.0 on; the published 0.23.3 gives it the first half twice.
+reads the second half of the block's inputs on its second half, from faustwasm
+0.24.0 on, which this package requires (0.23.3 gave it the first half twice).
 
 **Time invariance over long shifts.** One shift of 37 frames (a quarter of
 the window when it is shorter) does not see a slow modulation move, least of
@@ -252,8 +252,9 @@ not portable. The first two are in faustwasm 0.24.0:
    - a per-block callback to read bargraphs.
 
    Done in faustwasm 0.24.0: `FaustOfflineProcessor.render(inputs, length,
-   { events, onBlock })`. The mono probe still drives `compute` itself, as
-   0.24.0 is not published yet.
+   { events, onBlock })`. The mono probe still drives `compute` itself: it
+   needs the bargraphs and the controls between blocks in its own order, and
+   the switch is left for later.
 2. **An offline polyphonic renderer.** Done: faustwasm's
    `FaustPolyWebAudioDsp` renders offline, with timed `keyOn`/`keyOff`, and the
    probe uses it, which replaced the port in `src/poly.ts`. faustwasm 0.24.0

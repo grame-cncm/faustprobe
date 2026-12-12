@@ -58,6 +58,25 @@ test('a stolen voice crossfades over the next block: out on its first half, in o
     for (let i = 0; i < block / 2; i++) assert.equal(fade[block / 2 + i], (i + 1) / (block / 2));
 });
 
+/** A voice that passes its input through while its gate is up. */
+const THRU = 'freq = hslider("freq", 440, 20, 20000, 0.01); gain = hslider("gain", 0.8, 0, 1, 0.001); process = _ * button("gate") + 0 * (freq + gain);\n';
+
+test("a stolen voice's second half reads the second half of the block's inputs", async () => {
+    // faustwasm 0.24.0: before, the incoming note read the block's first half
+    // of the inputs again
+    const block = 64;
+    const half = block / 2;
+    const args = ['--nvoices', '1', '--block', String(block), '-n', String(3 * block), '--in', 'sine:1000', '--note', '60@0'];
+    const input = await render(THRU, args);
+    const out = await render(THRU, [...args, '--note', '64@64']);
+    const fade = out.subarray(2 * block);
+    for (let i = 0; i < half; i++) assert.equal(fade[i], 0, `frame ${i}`);
+    for (let i = 0; i < half; i++) {
+        const want = (input[2 * block + half + i] * (i + 1)) / half;
+        assert.ok(Math.abs(fade[half + i] - want) < 1e-15, `frame ${half + i}: ${fade[half + i]} vs ${want}`);
+    }
+});
+
 test('the voice stop level is refused outside ]0, 0.01]', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'faustprobe-poly-'));
     try {

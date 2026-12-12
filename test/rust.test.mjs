@@ -40,6 +40,7 @@ const CASES = [
     ['synth --nvoices notes and chord', ['--double', '--nvoices', '4', '-n', '13230', '--quiet', '--note', '60@0..4410', '--chord', '64,67:100@2205..8820', d('synth.dsp')], { rel: 1e-9 }],
     ['synth --nvoices steals the oldest note', ['--double', '--nvoices', '2', '-n', '30000', '--quiet', '--note', '50@0..2000', '--note', '52@6001..7000', '--chord', '60,64,67:100@12003..25000', d('synth.dsp')], { rel: 1e-9 }],
     ['synth --nvoices odd block, notes off the grid', ['--double', '--nvoices', '2', '--block', '37', '-n', '9000', '--quiet', '--chord', '60,64,67:90@100..5000', '--at', '3001', 'wet=0.2', d('synth.dsp')], { rel: 1e-9 }],
+    ['thru --nvoices --in, a voice with an input stolen', ['--double', '--nvoices', '1', '-n', '6000', '--quiet', '--in', 'sine:440', '--note', '60@0..5000', '--note', '64@1000..5000', d('thru.dsp')], { rel: 1e-9 }],
     ['synth --nvoices short last block', ['--double', '--nvoices', '3', '-n', '1001', '--quiet', '--chord', '60,64,67:90@10..700', d('synth.dsp')], { rel: 1e-9 }],
     ['synth --nvoices --sweep', ['--double', '--nvoices', '2', '-n', '4000', '--note', '69@0..2000', '--sweep', 'gain=0.25,0.5', '--sweep', 'wet=0.5,1', '--reduce', 'rms', d('synth.dsp')], { rel: 1e-9 }],
     ['synth --nvoices --format json', ['--double', '--nvoices', '3', '-n', '3000', '--note', '57:64@0..1500', '--format', 'json', '--describe', 'attack', d('synth.dsp')], { rel: 1e-9 }],

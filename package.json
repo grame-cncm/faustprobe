@@ -1,0 +1,52 @@
+{
+  "name": "@grame/faustprobe",
+  "version": "0.1.0",
+  "description": "Offline probe of a Faust DSP on faustwasm: render, statistics, sweeps, sound descriptors, BS.1770 loudness, frequency response, comparisons. A TypeScript port of faust-rs's faustprobe.",
+  "type": "module",
+  "private": true,
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node/index.d.ts",
+      "import": "./dist/node/index.js"
+    }
+  },
+  "bin": {
+    "faustprobe": "bin/faustprobe.js"
+  },
+  "files": [
+    "dist",
+    "bin",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "prepare": "npm run build"
+  },
+  "keywords": [
+    "faust",
+    "dsp",
+    "audio",
+    "wasm",
+    "loudness",
+    "probe"
+  ],
+  "author": "GRAME",
+  "license": "LGPL-2.1",
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@grame/faustwasm": "0.23.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "typescript": "^5"
+  }
+}

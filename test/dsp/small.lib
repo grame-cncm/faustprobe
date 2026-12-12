@@ -1,0 +1,4 @@
+// Definitions to probe with --eval.
+twice = *(2);
+onepole(p) = + ~ *(p);
+pair = _ <: _, *(-1);

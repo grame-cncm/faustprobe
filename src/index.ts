@@ -1,0 +1,34 @@
+/**
+ * @grame/faustprobe: offline measures of Faust programs on libfaust
+ * (faustwasm), for Node and the browser. Nothing here touches a file system:
+ * the `node` entry point (`@grame/faustprobe/node`) loads libfaust and reads
+ * files.
+ */
+
+export { ProbeCompiler, Probe, PolyProbe, renderSpec, adaptedEffectSource, bareEffectSource } from './engine.js';
+export type { Factory, CompileOptions, RenderSpec, PolyRenderSpec, PolyTarget } from './engine.js';
+export { runCli } from './cli.js';
+export type { CliIO } from './cli.js';
+export { parseArgs, NOT_PORTABLE, UsageError } from './args.js';
+export type { Args } from './args.js';
+export { ControlMap } from './params.js';
+export type { Control, ControlKind } from './params.js';
+export { Schedule, parseAt, parseAssignment, parseNote, parseChord, parseAxis, parsePoints, cartesian } from './schedule.js';
+export type { Axis, Point, Event } from './schedule.js';
+export { parseInput, white, StatsAccumulator, isSilent, firstNonFinite, firstAbove } from './render.js';
+export type { InputMode, RenderStats, ChannelStats } from './render.js';
+export { describe, parseDescriptors, checkDescriptors, descriptorName, DEFAULT_DESCRIBE_SETTINGS } from './describe.js';
+export type { Descriptor, DescribeSettings } from './describe.js';
+export * as bs1770 from './bs1770.js';
+export * as spectrum from './spectrum.js';
+export * as freqresp from './freqresp.js';
+export { compare, agrees, firstBeyond } from './compare.js';
+export type { Samples, Tolerance, Comparison } from './compare.js';
+export { decodeAudio, encodeAudio, formatOf } from './audio.js';
+export { EvalProgram } from './eval.js';
+export { Measures } from './measure.js';
+export { prettyJson, debugF64, displayF64 } from './number.js';
+export { VERSION } from './version.js';
+export { measure } from './measure-api.js';
+export { runInMemory } from './measure-api.js';
+export type { MeasureRequest, MeasureResult, CliRun } from './measure-api.js';

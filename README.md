@@ -274,4 +274,4 @@ library, except `adsr.dsp` and `slow_lfo.dsp` (`stdfaust.lib`).
 
 ## License
 
-LGPL-2.1, as faustwasm.
+MIT: see [LICENSE](LICENSE). It depends on [faustwasm](https://github.com/grame-cncm/faustwasm), which is LGPL-2.1.

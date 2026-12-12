@@ -14,15 +14,15 @@
  * of its choosing.
  */
 
-import { FaustPolyWebAudioDsp, FaustWasmInstantiator } from '@grame/faustwasm/dist/esm/index.js';
+import { FaustMonoWebAudioDsp, FaustOfflineProcessor, FaustPolyWebAudioDsp, FaustWasmInstantiator } from '@grame/faustwasm/dist/esm/index.js';
 import type { FaustCompiler, FaustTimedEvent } from '@grame/faustwasm/dist/esm/index.js';
 
 import { ControlMap, type Control, type FaustUIItemLike } from './params.js';
 import { StatsAccumulator, inputSample, type InputMode, type RenderStats } from './render.js';
-import { Schedule, nextBlock } from './schedule.js';
+import { Schedule } from './schedule.js';
 import { BlockTimer } from './timing.js';
 import type { Samples } from './compare.js';
-import { installSoundfiles, soundfileFixtures, soundfileItems } from './soundfile.js';
+import { soundfileFixtures, soundfileItems } from './soundfile.js';
 
 /** A compiled program: the wasm module and its JSON description. */
 export interface Factory {
@@ -166,80 +166,59 @@ export function renderSpec(partial: Partial<RenderSpec> & { frames: number }): R
     };
 }
 
-/** One instance of a compiled program, with its buffers in the module's memory. */
+/** About how many frames a mono render hands faustwasm at once (whole blocks). */
+const CHUNK_FRAMES = 65536;
+
+/**
+ * One instance of a compiled program, rendered by faustwasm's
+ * `FaustOfflineProcessor`: `render(inputs, length, { events, onBlock })`,
+ * buffers in the program's width, control writes as timed events.
+ *
+ * The block is fixed when the probe is made: faustwasm lays the buffers out
+ * for it. A write cuts the block it falls in into slices, so it lands on its
+ * exact frame without moving the grid of blocks.
+ */
 export class Probe {
     readonly controls: ControlMap;
     readonly inputs: number;
     readonly outputs: number;
     readonly double: boolean;
     private readonly api: any;
-    private readonly memory: WebAssembly.Memory;
-    private readonly sampleSize: number;
-    private base: number;
-    private capacity = 0;
-    private insPtr = 0;
-    private outsPtr = 0;
-    private inBuffers: (Float32Array | Float64Array)[] = [];
-    private outBuffers: (Float32Array | Float64Array)[] = [];
+    private readonly processor: FaustOfflineProcessor;
 
     private constructor(
         readonly factory: Factory,
         readonly sampleRate: number,
+        readonly block: number,
         instance: { memory: WebAssembly.Memory; api: any; json: string }
     ) {
         this.api = instance.api;
-        this.memory = instance.memory;
         const json = JSON.parse(instance.json);
         this.double = factory.double;
-        this.sampleSize = this.double ? 8 : 4;
+        const sampleSize = this.double ? 8 : 4;
         this.inputs = json.inputs;
         this.outputs = json.outputs;
-        this.base = Math.ceil(json.size / 16) * 16;
-        const soundfiles = soundfileItems(json.ui);
-        if (soundfiles.length) this.base = Math.ceil(installSoundfiles(this.memory, 0, soundfiles, this.sampleSize, this.base) / 16) * 16;
-        this.api.init(0, sampleRate);
+        // room for faustwasm's buffers after the DSP structure: the module's own
+        // memory is sized for the DSP only (FaustMonoWebAudioDsp.initMemory)
+        const end = json.size + (this.inputs + this.outputs) * (4 + block * sampleSize);
+        const have = instance.memory.buffer.byteLength;
+        if (end > have) instance.memory.grow(Math.ceil((end - have) / 65536));
+        const soundfiles = soundfileFixtures(soundfileItems(json.ui), this.double);
+        // `init` at `sampleRate` is the constructor's, and soundfiles are loaded there
+        const dsp = hushed(() => new FaustMonoWebAudioDsp(instance as any, sampleRate, sampleSize, block, soundfiles as any));
+        this.processor = new FaustOfflineProcessor(dsp, block);
         this.controls = ControlMap.fromUI(json.ui as FaustUIItemLike[], this.double);
-        this.ensureCapacity(64);
     }
 
-    /** A new instance of a compiled program, initialised at `sampleRate`. */
-    static instantiate(factory: Factory, sampleRate: number): Probe {
+    /** A new instance of a compiled program, initialised at `sampleRate`, rendering blocks of `block` frames. */
+    static instantiate(factory: Factory, sampleRate: number, block = 64): Probe {
+        if (!Number.isInteger(block) || block < 1) throw new Error(`the block must be a whole number of frames, at least 1, not ${block}`);
         const instance = FaustWasmInstantiator.createSyncMonoDSPInstance({
             module: factory.module,
             json: factory.json,
             soundfiles: {},
         } as any);
-        return new Probe(factory, sampleRate, instance as any);
-    }
-
-    /** Lays the audio buffers out for blocks of up to `frames` frames, growing the memory if needed. */
-    private ensureCapacity(frames: number): void {
-        if (frames <= this.capacity) return;
-        const size = this.sampleSize;
-        const insPtr = this.base;
-        const outsPtr = insPtr + 4 * this.inputs;
-        const data = Math.ceil((outsPtr + 4 * this.outputs) / 16) * 16;
-        const end = data + (this.inputs + this.outputs) * frames * size;
-        const have = this.memory.buffer.byteLength;
-        if (end > have) this.memory.grow(Math.ceil((end - have) / 65536));
-        const heap = this.memory.buffer;
-        const i32 = new Int32Array(heap);
-        const Typed = size === 8 ? Float64Array : Float32Array;
-        this.inBuffers = [];
-        this.outBuffers = [];
-        for (let ch = 0; ch < this.inputs; ch++) {
-            const at = data + ch * frames * size;
-            i32[(insPtr >> 2) + ch] = at;
-            this.inBuffers.push(new Typed(heap, at, frames));
-        }
-        for (let ch = 0; ch < this.outputs; ch++) {
-            const at = data + (this.inputs + ch) * frames * size;
-            i32[(outsPtr >> 2) + ch] = at;
-            this.outBuffers.push(new Typed(heap, at, frames));
-        }
-        this.insPtr = insPtr;
-        this.outsPtr = outsPtr;
-        this.capacity = frames;
+        return new Probe(factory, sampleRate, block, instance as any);
     }
 
     /** Clears the state and puts every control back to its initial value. */
@@ -254,7 +233,7 @@ export class Probe {
         this.api.setParamValue(0, write.control.index, write.applied);
     }
 
-    /** Writes a control by exact path, unclamped (what `poly-dsp.h`'s voices do). */
+    /** Writes a control by exact path, unclamped. */
     setExact(path: string, value: number): void {
         const control = this.controls.get(path);
         if (!control) throw new Error(`no control at \`${path}\``);
@@ -280,61 +259,73 @@ export class Probe {
     }
 
     /**
-     * Computes `frames` frames from `inputs` (one array per input, at least
-     * `frames` long) and returns the outputs as doubles.
-     */
-    computeRaw(inputs: ArrayLike<number>[], frames: number): Float64Array[] {
-        this.ensureCapacity(frames);
-        for (let ch = 0; ch < this.inputs; ch++) {
-            const buffer = this.inBuffers[ch];
-            const source = inputs[ch];
-            for (let j = 0; j < frames; j++) buffer[j] = source[j];
-        }
-        this.api.compute(0, frames, this.insPtr, this.outsPtr);
-        return this.outBuffers.map((b) => Float64Array.from(b.subarray(0, frames)));
-    }
-
-    /**
      * Renders, calling `onFrame(frame, samples)` for each frame from `skip` on
      * (after the block it belongs to was computed: a bargraph read there has
      * its value at the end of that block). Scheduled control writes land on
-     * their exact frame: the block is cut there.
+     * their exact frame: faustwasm cuts the block there. Writes at or past the
+     * end of the render are not applied.
      */
     render(spec: RenderSpec, onFrame?: (frame: number, samples: Float64Array) => void): RenderStats {
-        const block = Math.max(spec.block, 1);
-        this.ensureCapacity(block);
+        if (Math.max(spec.block, 1) !== this.block) throw new Error(`this probe renders blocks of ${this.block} frames, not ${spec.block}`);
         const acc = new StatsAccumulator(this.outputs, spec.skip, spec.limit ?? null, this.double);
         const timer = spec.time ? new BlockTimer(this.sampleRate) : null;
         const frame = new Float64Array(this.outputs);
-        const buttons = spec.driveButtons ? this.controls.list().filter((c) => c.kind === 'button') : [];
-        let written = 0;
-        let cycle = 0;
-        while (written < spec.frames) {
-            for (const event of spec.schedule.at(written)) {
-                if (event.kind === 'set') {
+        const events: FaustTimedEvent[] = [];
+        for (const [at, event] of spec.schedule.all()) {
+            if (at >= spec.frames || event.kind !== 'set') continue;
+            events.push({
+                frame: at,
+                apply: () => {
                     try {
                         this.set(event.path, event.value);
                     } catch {
                         // checked before the render
                     }
-                }
+                },
+            });
+        }
+        if (spec.driveButtons) {
+            // `--protocol impulse-test`: buttons up for the first block, down after
+            const buttons = this.controls.list().filter((c) => c.kind === 'button');
+            const drive = (value: number) => () => {
+                for (const c of buttons) this.api.setParamValue(0, c.index, value);
+            };
+            events.push({ frame: 0, apply: drive(1) });
+            if (this.block < spec.frames) events.push({ frame: this.block, apply: drive(0) });
+        }
+        events.sort((x, y) => x.frame - y.frame);
+        // `render` keeps the whole of its inputs and outputs: a long render
+        // goes by chunks of whole blocks, which continue one another (the
+        // state stays in the instance), so that only a chunk is in memory
+        const chunk = this.block * Math.max(1, Math.floor(CHUNK_FRAMES / this.block));
+        let next = 0;
+        timer?.start();
+        for (let start = 0; start < spec.frames; start += chunk) {
+            const length = Math.min(chunk, spec.frames - start);
+            const due: FaustTimedEvent[] = [];
+            while (next < events.length && events[next].frame < start + length) {
+                const event = events[next++];
+                due.push({ frame: event.frame - start, apply: event.apply });
             }
-            const n = nextBlock(spec.schedule, block, spec.frames, written);
-            for (const c of buttons) this.api.setParamValue(0, c.index, cycle === 0 ? 1 : 0);
-            for (let ch = 0; ch < this.inputs; ch++) {
-                const buffer = this.inBuffers[ch];
-                for (let j = 0; j < n; j++) buffer[j] = inputSample(spec.input, ch, written + j, this.sampleRate);
-            }
-            timer?.start();
-            this.api.compute(0, n, this.insPtr, this.outsPtr);
-            timer?.record(written, n);
-            for (let j = 0; j < n; j++) {
-                for (let ch = 0; ch < this.outputs; ch++) frame[ch] = this.outBuffers[ch][j];
-                acc.push(written + j, frame);
-                if (onFrame && written + j >= spec.skip) onFrame(written + j, frame);
-            }
-            written += n;
-            cycle++;
+            // in the program's width: a single-precision program gets its input rounded, as before
+            const inputs = Array.from({ length: this.inputs }, (_, ch) => {
+                const samples = this.double ? new Float64Array(length) : new Float32Array(length);
+                for (let j = 0; j < length; j++) samples[j] = inputSample(spec.input, ch, start + j, this.sampleRate);
+                return samples;
+            });
+            this.processor.render(inputs, length, {
+                events: due,
+                onBlock: ({ start: at, frames, outputs }) => {
+                    const first = start + at;
+                    timer?.record(first, frames);
+                    for (let j = 0; j < frames; j++) {
+                        for (let ch = 0; ch < this.outputs; ch++) frame[ch] = outputs[ch][j];
+                        acc.push(first + j, frame);
+                        if (onFrame && first + j >= spec.skip) onFrame(first + j, frame);
+                    }
+                    timer?.start();
+                },
+            });
         }
         const stats = acc.finish();
         stats.timing = timer ? timer.finish() : null;
@@ -416,11 +407,11 @@ export class PolyProbe {
         this.hasEffect = effect !== null;
         this.voiceMap = ControlMap.fromUI(voiceJson.ui as FaustUIItemLike[], this.double);
         this.effectMap = effectJson ? ControlMap.fromUI(effectJson.ui as FaustUIItemLike[], this.double) : null;
-        const soundfiles = soundfileFixtures([...soundfileItems(voiceJson.ui), ...(effectJson ? soundfileItems(effectJson.ui) : [])]);
+        const soundfiles = soundfileFixtures([...soundfileItems(voiceJson.ui), ...(effectJson ? soundfileItems(effectJson.ui) : [])], voice.double);
         const loose = (f: Factory) => ({ module: f.module, json: f.json, code: f.code, shaKey: f.shaKey, soundfiles }) as any;
         this.dsp = hushed(() => {
             const instance = FaustWasmInstantiator.createSyncPolyDSPInstance(loose(voice), mixer, nvoices, effect ? loose(effect) : undefined);
-            return new FaustPolyWebAudioDsp(instance, sampleRate, this.double ? 8 : 4, block, soundfiles, stopLevel);
+            return new FaustPolyWebAudioDsp(instance, sampleRate, this.double ? 8 : 4, block, soundfiles as any, stopLevel);
         });
         this.dsp.start();
         const Typed = this.double ? Float64Array : Float32Array;

@@ -473,7 +473,7 @@ class Cli {
         const a = this.args;
         const fmt = this.fmt0();
         const compiled = await this.compileFile(a.file!, a.double, a.evals);
-        const probe = Probe.instantiate(compiled.factory, a.sr);
+        const probe = Probe.instantiate(compiled.factory, a.sr, a.block);
         if (a.listParams) {
             this.printControls('path', probe.controls, fmt);
             return;
@@ -753,7 +753,7 @@ class Cli {
             } catch (e) {
                 throw e instanceof CompileError ? new CompileError(`--compare: ${e.message}`) : new Error(`--compare: ${(e as Error).message}`);
             }
-            const otherProbe = Probe.instantiate(factory, a.sr);
+            const otherProbe = Probe.instantiate(factory, a.sr, a.block);
             if (otherProbe.outputs !== probe.outputs) {
                 throw new Error(`--compare: \`${a.file}\` has ${probe.outputs} output(s) and \`${path}\` ${otherProbe.outputs}`);
             }
@@ -839,7 +839,7 @@ class Cli {
         } else tolerance = fr.defaultTolerance(a.double);
         if (a.render < 4) throw new Error('--freqresp needs a window of at least 4 frames (-n) for its linearity checks');
         const compiled = await this.compileFile(a.file!, a.double, a.evals);
-        const probe = Probe.instantiate(compiled.factory, a.sr);
+        const probe = Probe.instantiate(compiled.factory, a.sr, a.block);
         if (probe.inputs === 0) throw new Error('--freqresp measures the response to an input, and the program has none');
         const input = this.parseInput(a.input);
         checkImpulseChannel(input, probe.inputs);
@@ -1559,7 +1559,7 @@ class Verification {
             let gate = true;
             let limit = this.tolerance;
             if (check.kind === 'block') {
-                const fresh = Probe.instantiate(factory, a.sr);
+                const fresh = Probe.instantiate(factory, a.sr, check.size);
                 samples = this.cli.renderForComparison(fresh, { ...spec, block: check.size }, fixed, tag);
             } else if (check.kind === 'reset') {
                 samples = this.cli.renderForComparison(probe, spec, fixed, tag);
@@ -1568,7 +1568,7 @@ class Verification {
                 const same = bytesEqual(wasmBytes(factory), wasmBytes(second));
                 verdict.lines.push(`# ${tag}: a second compilation gives ${same ? 'the same' : 'ANOTHER'} WebAssembly module`);
                 verdict.lines.push(`# ${tag}: rendered by a fresh instance of the second compilation`);
-                samples = this.cli.renderForComparison(Probe.instantiate(second, a.sr), spec, fixed, tag);
+                samples = this.cli.renderForComparison(Probe.instantiate(second, a.sr, spec.block), spec, fixed, tag);
                 limit = { abs: 0, rel: 0 };
             } else {
                 const otherWidth = await this.cli.recompile(!a.double);
@@ -1577,7 +1577,7 @@ class Verification {
                         this.explicitTolerance ? '' : ' (a report: no tolerance given)'
                     }`
                 );
-                samples = this.cli.renderForComparison(Probe.instantiate(otherWidth, a.sr), spec, fixed, tag);
+                samples = this.cli.renderForComparison(Probe.instantiate(otherWidth, a.sr, spec.block), spec, fixed, tag);
                 gate = this.explicitTolerance;
             }
             let comparison: Comparison;

@@ -99,7 +99,7 @@ export async function measure(compiler: ProbeCompiler, request: MeasureRequest):
         activeVoices = poly.activeVoiceCount();
     } else {
         if (schedule.needsPoly()) throw new Error('notes and chords require nvoices > 0');
-        const probe = Probe.instantiate(factory, sr);
+        const probe = Probe.instantiate(factory, sr, request.block ?? 64);
         for (const [q, v] of Object.entries(request.set ?? {})) probe.set(q, v);
         inputs = probe.inputs;
         outputs = probe.outputs;

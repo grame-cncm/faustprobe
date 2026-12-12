@@ -136,13 +136,13 @@ Lower level, the pieces are exported one by one:
 
 ## Differences from faust-rs's probe
 
-Measured on faust-rs's own snapshot corpus (370 recorded runs, replayed with
+Measured on faust-rs's own snapshot corpus (371 recorded runs, replayed with
 `node tools/snapshots.mjs`) and with `npm test`.
 
-- **189 runs identical** byte for byte, **83 identical but for the last digits**
+- **191 runs identical** byte for byte, **88 identical but for the last digits**
   (within faust-rs's own cross-platform tolerance, 1e-9 relative / 1e-12
   absolute).
-- The 98 others:
+- The 92 others:
   - 44 `--train` / `--fd-check` runs: not portable.
   - 16 programs that use the `upsampling` / `downsampling` primitives, which
     are faust-rs extensions libfaust 2.95.5 does not have.
@@ -155,30 +155,24 @@ Measured on faust-rs's own snapshot corpus (370 recorded runs, replayed with
     control zones in single precision even in a double program, faustwasm's
     `-double` makes them double, so a step of 0.01 lists as `0.01` instead of
     `0.009999999776482582`, and `--check width` measures slightly different gaps.
-  - 2 `--freqresp` runs whose numbers differ at the level of rounding noise (a
+  - 3 `--freqresp` runs whose numbers differ at the level of rounding noise (a
     stop band at -340 dB instead of -327 dB, a deviation of 1.3e-6 instead of
     1.7e-6 in single precision).
-  - 7 `--freqresp` runs changed on purpose by the long-shift check: 6 JSON
-    outputs that carry its two fields, and `fr_smoo_settle`, a `si.smoo` gain
-    in double precision that `--settle 20000` leaves still moving by 1.2e-9
-    (above the 1e-9 tolerance): refused here, accepted by faust-rs; it passes
-    with `--settle 30000`.
   - 9 runs where clap's text differs: `--help`, `--version`, the `Usage:` line of
     a usage error, the "did you mean" tip.
 
-**Time invariance over long shifts.** faust-rs checks time invariance with one
-shift of 37 frames (a quarter of the window when it is shorter). A slow
-modulation does not move in 37 frames, least of all near its peak or its
-trough: a lowpass swept by a 0.5 Hz LFO, measured after half a second of
-`--settle` at 48 kHz, passed as linear and time-invariant. This port checks time
-invariance again with two long shifts, 23.71 % and 41.29 % of the window
-(non-round fractions, so that common LFO rates come back to another phase),
-after the three checks of faust-rs, so that every refusal faust-rs makes keeps
-its text. A refusal by a long shift adds the line `a shift of 37 frames did not
-see it change`; the JSON `linearity` object gains `long_shifts` and
-`time_invariance_long` (the largest deviation over them). The text output of a
-program that passes is unchanged. A window too short for a long shift longer
-than the short one (under 161 frames) has none. To be proposed to faust-rs.
+**Time invariance over long shifts.** One shift of 37 frames (a quarter of
+the window when it is shorter) does not see a slow modulation move, least of
+all near its peak or its trough: a lowpass swept by a 0.5 Hz LFO, measured
+after half a second of `--settle` at 48 kHz, passed as linear and
+time-invariant. Both probes (faust-rs since `b2f9a5b0`) check time invariance
+again with two long shifts, 23.71 % and 41.29 % of the window (non-round
+fractions, so that common LFO rates come back to another phase), the ones
+longer than the short shift, after the three checks. A refusal by a long shift
+adds the line `a shift of 37 frames did not see it change`; the JSON
+`linearity` object gains `long_shifts` and `time_invariance_long` (the largest
+deviation over them). The text output of a program that passes is unchanged.
+A `/usr/local/bin/faustprobe` built before that commit lacks them.
 
 Why numbers differ in their last digits:
 

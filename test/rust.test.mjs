@@ -46,6 +46,8 @@ const CASES = [
     ['synth --nvoices --format json', ['--double', '--nvoices', '3', '-n', '3000', '--note', '57:64@0..1500', '--format', 'json', '--describe', 'attack', d('synth.dsp')], { rel: 1e-9 }],
     ['meter long render, writes across chunks', ['--double', '-n', '200000', '--in', 'white', '--at', '65536', 'gain=0.9', '--at', '70001', 'gain=0.2', d('meter.dsp')], { rel: 0 }],
     ['meter block larger than the module memory', ['--double', '-n', '300000', '--block', '100000', '--in', 'white', '--at', '150000', 'gain=0.9', d('meter.dsp')], { rel: 0 }],
+    ['meter --bargraphs, a write inside a block', ['--double', '-n', '140', '--in', 'sine:1000', '--format', 'csv', '--bargraphs', '--at', '100', 'gain=1', d('meter.dsp')], { rel: 1e-12, grid: true }],
+    ['meter, a render that ends inside its last block', ['--double', '-n', '100', '--in', 'sine:1000', d('meter.dsp')], { rel: 1e-12, grid: true }],
     ['soundfile in -double', ['--double', '-n', '300', '--quiet', d('sound.dsp')], { rel: 0 }],
     ['small.lib --eval', ['--double', '-n', '8', '--eval', 'onepole(0.5)', '--eval', 'pair', d('small.lib')], { rel: 1e-12 }],
     ['unknown control', ['--double', '--set', 'nope=1', d('osc.dsp')], { rel: 0 }],
@@ -67,10 +69,20 @@ const POLY_AS_FAUSTWASM =
     RUST !== null &&
     /voice stop level must be/.test(rust(['--nvoices', '1', '--voice-stop-level', '0.5', '-n', '1', d('synth.dsp')]).stderr);
 
-function skipOf(args) {
+/**
+ * Whether faust-rs's probe keeps the grid of blocks in a mono render too, a
+ * write cutting the block it falls in (faustwasm's FaustOfflineProcessor):
+ * 4 frames in blocks of 4 with a write at frame 1 are one block, not two.
+ */
+const MONO_GRID = RUST !== null && /in 1 block\b/.test(rust(['-n', '4', '--block', '4', '--at', '1', 'gain=1', '--quiet', '--time', d('meter.dsp')]).stdout);
+
+function skipOf(args, tolerance) {
     if (!RUST) return 'faust-rs faustprobe is not installed';
     if (!POLY_AS_FAUSTWASM && args.includes('--nvoices') && !args.includes('--list-params')) {
         return `${RUST} predates faust-rs's faustwasm polyphony: set FAUSTPROBE_RUST to a newer build`;
+    }
+    if (!MONO_GRID && tolerance.grid) {
+        return `${RUST} predates faust-rs's grid of blocks in a mono render: set FAUSTPROBE_RUST to a newer build`;
     }
     if (!KNOWS_LUFS && args.some((a) => /lufs|lra|true-peak|sample-peak/.test(a))) {
         return `${RUST} predates the BS.1770 descriptors: set FAUSTPROBE_RUST to a newer build`;
@@ -79,7 +91,7 @@ function skipOf(args) {
 }
 
 for (const [name, args, tolerance] of CASES) {
-    test(name, { skip: skipOf(args) }, async () => {
+    test(name, { skip: skipOf(args, tolerance) }, async () => {
         const want = rust(args);
         const got = await ts(args);
         assert.equal(got.status, want.status, `exit status\n--- faust-rs stderr\n${want.stderr}\n--- port stderr\n${got.stderr}`);

@@ -185,21 +185,16 @@ up to the rounding of `Math`. Before, this package ported an older
 only faded out, and the grid restarted at each event. `--voice-stop-level`
 must be in ]0, 0.01], as faustwasm requires. A voice with inputs that is stolen
 reads the second half of the block's inputs on its second half, from faustwasm
-0.24.0 on, which this package requires (0.23.3 gave it the first half twice).
+0.24.0 on (0.23.3 gave it the first half twice). This package requires 0.24.1.
 
 **Mono renders keep the grid of blocks.** A plain render goes through
 faustwasm's `FaustOfflineProcessor`, which keeps the grid of `--block` frames
-and cuts a block at an `--at` write; faust-rs restarts its grid at each write.
-The samples are the same; three things differ from faust-rs:
-- the bargraphs are read at the end of each block of the grid: under
-  `--format csv --bargraphs`, the frames of a block cut by a write show the
-  value at the end of the whole block, where faust-rs shows it at the write;
-- `--time` counts the blocks of the grid (256 frames with a write at frame
-  100 are 4 blocks, faust-rs says 5), and times the whole host callback:
-  the copies of the inputs and outputs and the first call's set-up are in it;
-- when `-n` is not a multiple of `--block`, faustwasm computes the last block
-  whole: the bargraphs printed after the render are those of the end of that
-  block, on zero input (faust-rs's are those of the last frame).
+and cuts a block at an `--at` write; the bargraphs are read at the end of
+each block, and the last block renders the frames left. faust-rs renders the
+same way since `2073d630`. `--time` still differs in
+what it times: here the whole host callback (the copies of the inputs and
+outputs, the first call's set-up), in faust-rs the JIT's `compute` alone, on
+another engine.
 
 **Time invariance over long shifts.** One shift of 37 frames (a quarter of
 the window when it is shorter) does not see a slow modulation move, least of
@@ -244,20 +239,14 @@ The probe renders with faustwasm's own renderers, through its public pieces:
 - A long render is handed to `render` by chunks of whole blocks (about 65536
   frames), which continue one another: `render` keeps the whole of its inputs
   and outputs, which a render of millions of frames would not afford.
-- The probe grows the module's memory before faustwasm lays its buffers out:
-  `FaustMonoWebAudioDsp` does not, and a block of 16384 frames on a module
-  whose memory is sized for the DSP alone fails with `memory access out of
-  bounds`.
 - Polyphony is faustwasm's own: `createPolyDSPFactory` for the voices and the
   effect, the internal mixer module, `createSyncPolyDSPInstance` and
   `FaustPolyWebAudioDsp`, whose `compute` takes the notes and writes as timed
-  events (`FaustTimedEvent`). Its `keyOn` and `keyOff` log to `console.log`,
-  which the probe silences around them. The program's own `effect` is
+  events (`FaustTimedEvent`) and the frames of the last block. The program's own `effect` is
   compiled by wrapping the source in `environment{...}`, as faust-rs does.
 - Soundfiles get faust-rs's fixture (`sin(part + chan + 2πi/4096)`), given to
   faustwasm as its soundfile data: `Float64Array` samples in `-double`, which
-  faustwasm's loader copies unrounded although its `AudioData` type says
-  `Float32Array`.
+  faustwasm's loader copies unrounded (`AudioData`, faustwasm 0.24.1).
 - `--check determinism` clears faustwasm's static factory cache
   (`FaustCompiler.gFactories`) to get a real second compilation, and compares
   the WebAssembly bytes.
@@ -276,19 +265,16 @@ not portable. The first two are in faustwasm 0.24.0:
    - a per-block callback to read bargraphs.
 
    Done in faustwasm 0.24.0: `FaustOfflineProcessor.render(inputs, length,
-   { events, onBlock })`, which the mono probe uses. Left to do there:
-   - the last block is computed whole: a render of 100 frames in blocks of 64
-     computes 128, and the bargraphs and the state after it are those of frame
-     127, the input zero-padded. A frame count for the last block (`compute`
-     of fewer frames than the buffer) would end it on the last frame;
-   - `FaustMonoWebAudioDsp` does not grow the memory for its buffers (above).
+   { events, onBlock })`, which the mono probe uses. faustwasm 0.24.1 ends a
+   render on its last frame (`compute` takes a `count`), grows the memory for
+   its buffers, takes `Float64Array` soundfile data and keeps its diagnostics
+   behind `FaustBaseWebAudioDsp.gDebug`.
 2. **An offline polyphonic renderer.** Done: faustwasm's
    `FaustPolyWebAudioDsp` renders offline, with timed `keyOn`/`keyOff`, and the
    probe uses it, which replaced the port in `src/poly.ts`. faustwasm 0.24.0
    also fixes the inputs of a stolen voice (above).
-3. **A documented memory layout.** No longer needed by the probe, which lets
-   `FaustMonoWebAudioDsp` lay its buffers out; it still grows the memory for
-   them (proposal 1).
+3. **A documented memory layout.** No longer needed: the probe lets
+   faustwasm lay its buffers out.
 4. **Control of the factory cache.** `FaustCompiler.gFactories` is static and
    private: an option to bypass or clear it (needed for a real second
    compilation).

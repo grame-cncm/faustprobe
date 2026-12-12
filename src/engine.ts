@@ -15,7 +15,7 @@
  */
 
 import { FaustMonoWebAudioDsp, FaustOfflineProcessor, FaustPolyWebAudioDsp, FaustWasmInstantiator } from '@grame/faustwasm/dist/esm/index.js';
-import type { FaustCompiler, FaustTimedEvent } from '@grame/faustwasm/dist/esm/index.js';
+import type { FaustCompiler, FaustMonoDspInstance, FaustTimedEvent, LooseFaustDspFactory } from '@grame/faustwasm/dist/esm/index.js';
 
 import { ControlMap, type Control, type FaustUIItemLike } from './params.js';
 import { StatsAccumulator, inputSample, type InputMode, type RenderStats } from './render.js';
@@ -190,7 +190,7 @@ export class Probe {
         readonly factory: Factory,
         readonly sampleRate: number,
         readonly block: number,
-        instance: { memory: WebAssembly.Memory; api: any; json: string }
+        instance: FaustMonoDspInstance
     ) {
         this.api = instance.api;
         const json = JSON.parse(instance.json);
@@ -198,14 +198,9 @@ export class Probe {
         const sampleSize = this.double ? 8 : 4;
         this.inputs = json.inputs;
         this.outputs = json.outputs;
-        // room for faustwasm's buffers after the DSP structure: the module's own
-        // memory is sized for the DSP only (FaustMonoWebAudioDsp.initMemory)
-        const end = json.size + (this.inputs + this.outputs) * (4 + block * sampleSize);
-        const have = instance.memory.buffer.byteLength;
-        if (end > have) instance.memory.grow(Math.ceil((end - have) / 65536));
         const soundfiles = soundfileFixtures(soundfileItems(json.ui), this.double);
         // `init` at `sampleRate` is the constructor's, and soundfiles are loaded there
-        const dsp = hushed(() => new FaustMonoWebAudioDsp(instance as any, sampleRate, sampleSize, block, soundfiles as any));
+        const dsp = new FaustMonoWebAudioDsp(instance, sampleRate, sampleSize, block, soundfiles);
         this.processor = new FaustOfflineProcessor(dsp, block);
         this.controls = ControlMap.fromUI(json.ui as FaustUIItemLike[], this.double);
     }
@@ -213,12 +208,8 @@ export class Probe {
     /** A new instance of a compiled program, initialised at `sampleRate`, rendering blocks of `block` frames. */
     static instantiate(factory: Factory, sampleRate: number, block = 64): Probe {
         if (!Number.isInteger(block) || block < 1) throw new Error(`the block must be a whole number of frames, at least 1, not ${block}`);
-        const instance = FaustWasmInstantiator.createSyncMonoDSPInstance({
-            module: factory.module,
-            json: factory.json,
-            soundfiles: {},
-        } as any);
-        return new Probe(factory, sampleRate, block, instance as any);
+        const instance = FaustWasmInstantiator.createSyncMonoDSPInstance(looseFactory(factory, {}));
+        return new Probe(factory, sampleRate, block, instance);
     }
 
     /** Clears the state and puts every control back to its initial value. */
@@ -408,11 +399,13 @@ export class PolyProbe {
         this.voiceMap = ControlMap.fromUI(voiceJson.ui as FaustUIItemLike[], this.double);
         this.effectMap = effectJson ? ControlMap.fromUI(effectJson.ui as FaustUIItemLike[], this.double) : null;
         const soundfiles = soundfileFixtures([...soundfileItems(voiceJson.ui), ...(effectJson ? soundfileItems(effectJson.ui) : [])], voice.double);
-        const loose = (f: Factory) => ({ module: f.module, json: f.json, code: f.code, shaKey: f.shaKey, soundfiles }) as any;
-        this.dsp = hushed(() => {
-            const instance = FaustWasmInstantiator.createSyncPolyDSPInstance(loose(voice), mixer, nvoices, effect ? loose(effect) : undefined);
-            return new FaustPolyWebAudioDsp(instance, sampleRate, this.double ? 8 : 4, block, soundfiles as any, stopLevel);
-        });
+        const instance = FaustWasmInstantiator.createSyncPolyDSPInstance(
+            looseFactory(voice, soundfiles),
+            mixer,
+            nvoices,
+            effect ? looseFactory(effect, soundfiles) : undefined
+        );
+        this.dsp = new FaustPolyWebAudioDsp(instance, sampleRate, this.double ? 8 : 4, block, soundfiles, stopLevel);
         this.dsp.start();
         const Typed = this.double ? Float64Array : Float32Array;
         this.inBuffers = Array.from({ length: this.inputs }, () => new Typed(block));
@@ -457,7 +450,7 @@ export class PolyProbe {
 
     /** Clears every voice and the effect, puts the controls back to their initial values; every voice is free again. */
     reset(): void {
-        hushed(() => this.dsp.allNotesOff(true));
+        this.dsp.allNotesOff(true);
         this.dsp.instanceClear();
         this.dsp.instanceResetUserInterface();
     }
@@ -487,11 +480,11 @@ export class PolyProbe {
     }
 
     keyOn(pitch: number, velocity: number): void {
-        hushed(() => this.dsp.keyOn(0, pitch, velocity));
+        this.dsp.keyOn(0, pitch, velocity);
     }
 
     keyOff(pitch: number): void {
-        hushed(() => this.dsp.keyOff(0, pitch, 0));
+        this.dsp.keyOff(0, pitch, 0);
     }
 
     /** Renders the instrument; notes and control writes land on their exact frame. */
@@ -517,10 +510,11 @@ export class PolyProbe {
             }
             for (let ch = 0; ch < this.inputs; ch++) {
                 const buffer = this.inBuffers[ch];
-                for (let j = 0; j < this.block; j++) buffer[j] = inputSample(spec.input, ch, start + j, this.sampleRate);
+                for (let j = 0; j < n; j++) buffer[j] = inputSample(spec.input, ch, start + j, this.sampleRate);
             }
             timer?.start();
-            this.dsp.compute(this.inBuffers as Float32Array[], this.outBuffers as Float32Array[], due.length ? due : undefined);
+            // the last block renders the frames left (`count`, faustwasm 0.24.1)
+            this.dsp.compute(this.inBuffers as Float32Array[], this.outBuffers as Float32Array[], due.length ? due : undefined, n);
             timer?.record(start, n);
             for (let j = 0; j < n; j++) {
                 for (let ch = 0; ch < this.outputs; ch++) frame[ch] = this.outBuffers[ch][j];
@@ -534,15 +528,9 @@ export class PolyProbe {
     }
 }
 
-/** Runs `work` without the progress lines faustwasm prints on `console.log` (stolen voices, soundfiles). */
-function hushed<T>(work: () => T): T {
-    const log = console.log;
-    console.log = () => {};
-    try {
-        return work();
-    } finally {
-        console.log = log;
-    }
+/** A compiled factory as faustwasm's instantiator takes it, with its soundfile data. */
+function looseFactory(f: Factory, soundfiles: LooseFaustDspFactory['soundfiles']): LooseFaustDspFactory {
+    return { module: f.module, json: f.json, code: f.code, shaKey: f.shaKey, poly: f.poly, soundfiles };
 }
 
 /**

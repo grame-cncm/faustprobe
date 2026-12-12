@@ -1,6 +1,6 @@
 {
   "name": "@grame/faustprobe",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Offline probe of a Faust DSP on faustwasm: render, statistics, sweeps, sound descriptors, BS.1770 loudness, frequency response, comparisons. A TypeScript port of faust-rs's faustprobe.",
   "type": "module",
   "main": "dist/index.js",

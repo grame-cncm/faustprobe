@@ -32,7 +32,7 @@ Faust libraries): no native Faust install.
 From the sources:
 
 ```bash
-npm install          # @grame/faustwasm 0.23.3, TypeScript; builds dist/
+npm install          # @grame/faustwasm 0.24.1, TypeScript; builds dist/
 npm test             # unit tests, and comparisons with faust-rs's faustprobe if installed
 ```
 

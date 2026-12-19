@@ -32,7 +32,7 @@ Faust libraries): no native Faust install.
 From the sources:
 
 ```bash
-npm install          # @grame/faustwasm 0.24.1, TypeScript; builds dist/
+npm install          # @grame/faustwasm 0.25.1, TypeScript; builds dist/
 npm test             # unit tests, and comparisons with faust-rs's faustprobe if installed
 ```
 
@@ -185,7 +185,7 @@ up to the rounding of `Math`. Before, this package ported an older
 only faded out, and the grid restarted at each event. `--voice-stop-level`
 must be in ]0, 0.01], as faustwasm requires. A voice with inputs that is stolen
 reads the second half of the block's inputs on its second half, from faustwasm
-0.24.0 on (0.23.3 gave it the first half twice). This package requires 0.24.1.
+0.24.0 on (0.23.3 gave it the first half twice). This package requires 0.25.1.
 
 **Mono renders keep the grid of blocks.** A plain render goes through
 faustwasm's `FaustOfflineProcessor`, which keeps the grid of `--block` frames

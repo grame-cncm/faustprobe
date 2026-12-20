@@ -57,6 +57,10 @@ faustprobe --double --eval 'onepole(0.5)' --eval twice -n 16 my.lib
 faustprobe --protocol impulse-test filt.dsp                 # the .ir text of the impulse tests
 faustprobe --svg out/ filt.dsp
 faustprobe --double --format json --describe attack,decay -n 44100 env.dsp
+faustprobe --double --sweep g=0,1 --non-finite report -n 4096 nan.dsp  # a NaN is a result, not an error
+faustprobe --list-params --format json filt.dsp             # the controls as a JSON document
+faustprobe --double --quiet --time --repeat 5 -n 44100 filt.dsp  # the fastest of 5 passes
+faustprobe -v --format json                                 # the provenance alone
 ```
 
 `faustprobe --help` lists every option. Exit status: 0, 1 on an error (the
@@ -66,6 +70,16 @@ Output conventions, as in faust-rs: when rows (a dump, a sweep) own stdout, the
 `#` annotations go to stderr; with `--quiet` (or `--out`) they are the output.
 Numbers print as Rust prints them (shortest round-trip, `1.0`, `1e-5`), the
 JSON has sorted keys and the same schema.
+
+Every JSON document carries a `provenance` object, which says which tool wrote
+it: `implementation` (`"typescript"` here, `"rust"` and `"c++"` for the other
+two), `version` (this package's), `commit` (the commit of this repository the
+build was made from, written into `src/build-info.ts` by
+`tools/provenance.mjs` at `npm run build`), `modified` (whether `src/`, `bin/`
+or the package files differed from it), `engine` (`"wasm"`) and `libfaust`
+(the version faustwasm reports). `commit` and `modified` are `null` for a
+build made outside a checkout, an install from npm included. `-v --format
+json` prints the provenance alone.
 
 ## Library
 
@@ -123,19 +137,20 @@ Lower level, the pieces are exported one by one:
 | Group | Options | Status |
 |---|---|---|
 | Render | `-n`, `--sr`, `--block`, `--in` (zero, impulse, impulse:CH, dc, white[:SEED], sine:HZ, file:PATH[:CH]), `--skip`, `--every`, `--quiet`, `--precision`, `--format csv\|ir\|json` | ported |
-| Controls | `--set`, `--clamp`, `--list-params`, `--at FRAME PATH=VALUE` (sample-accurate) | ported |
+| Controls | `--set`, `--clamp`, `--list-params` (a JSON document with `--format json`), `--at FRAME PATH=VALUE` (sample-accurate) | ported |
 | Bargraphs | `--bargraphs`, the `# bargraph` lines | ported (read after every block, as faust-rs) |
 | Sweeps | `--sweep` (cartesian), `--points FILE`, `--reduce rms\|peak\|energy\|dc\|f0\|sfdr\|thd`, `--f0` | ported |
 | Descriptors | `--describe` (loudness, attack, decay[:DB], sustain:A..B, centroid, width, lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak), `--describe-hop`, `--describe-fft`, `--lufs-weights` | ported |
 | Frequency response | `--freqresp N[:FMIN:FMAX]`, `--settle`, `--linearity-tolerance`, with the homogeneity / time-invariance / superposition checks | ported, with a second time-invariance check over long shifts (below) |
 | Verification | `--compare`, `--ref`, `--set-a`, `--set-b`, `--tolerance`, `--rel-tolerance`, `--compare-outputs`, `--check block[=N,..]\|reset\|width\|all` | ported |
 | | `--check determinism` | partly: a second compilation (faustwasm's factory cache cleared) rendered by a fresh instance in the same process; faust-rs renders in an independent process |
-| Failures | `--fail-above`, the non-finite report with the controls written by then | ported |
+| Failures | `--fail-above`, the non-finite report with the controls written by then, `--non-finite fail\|report` | ported |
 | Output | `--out FILE.npy\|.wav\|.f64\|.f32` | ported |
 | Polyphony | `--nvoices`, `--note`, `--chord`, `--effect`, `--voice-stop-level`, the program's own `effect` | ported: faustwasm's polyphonic DSP renders them (below) |
 | Programs | `--eval EXPR` (repeatable), `-I`, `--process-name` / `-pn` | ported |
 | Protocol | `--protocol impulse-test` | ported (with faust-rs's soundfile fixture) |
-| Cost | `--time` | ported, but it times the WebAssembly engine of the host, not the Cranelift JIT: the numbers are not comparable with faust-rs's |
+| Provenance | the `provenance` object of the JSON documents, `-v --format json` | ported: `engine` is `"wasm"`, `libfaust` faustwasm's version |
+| Cost | `--time`, `--repeat N` | ported, but it times the WebAssembly engine of the host, not the Cranelift JIT: the numbers are not comparable with faust-rs's |
 | Diagrams | `--svg DIR`, `--fold`, `--fold-complexity`, `--max-name-size`, `--simplify-diagrams`, `--scaled-svg`, `--shadow-blur`, `--draw-route-frame` | partly: libfaust draws the diagrams, its file names (`name-NNN.svg`) differ from faust-rs's |
 | Compiler options | `--double`/`--single`, `--mcd`, `--dlt`, `--check-table`, `--ftz`, `--vec`, `--vs`, `--lv`, `--scheduling-strategy` | passed to libfaust |
 | | `--color` | accepted, ignored (libfaust's messages have no colors) |
@@ -146,13 +161,14 @@ Lower level, the pieces are exported one by one:
 
 ## Differences from faust-rs's probe
 
-Measured on faust-rs's own snapshot corpus (371 recorded runs, replayed with
-`node tools/snapshots.mjs`) and with `npm test`.
+Measured on faust-rs's own snapshot corpus (395 recorded runs, replayed with
+`node tools/snapshots.mjs`, the `provenance` objects left out of both sides)
+and with `npm test`.
 
-- **191 runs identical** byte for byte, **88 identical but for the last digits**
+- **208 runs identical** byte for byte, **90 identical but for the last digits**
   (within faust-rs's own cross-platform tolerance, 1e-9 relative / 1e-12
   absolute).
-- The 92 others:
+- The 97 others:
   - 44 `--train` / `--fd-check` runs: not portable.
   - 16 programs that use the `upsampling` / `downsampling` primitives, which
     are faust-rs extensions libfaust 2.95.5 does not have.
@@ -161,15 +177,21 @@ Measured on faust-rs's own snapshot corpus (371 recorded runs, replayed with
   - 7 compile errors: libfaust's text (`file:LINE : ERROR : undefined symbol : foo`)
     instead of faust-rs's diagnostics (`file:1:15: error [FRS-EVAL-0002] ...` with the
     source excerpt and notes).
-  - 12 runs in `--double` that print a control's value or step: faust-rs keeps
+  - 13 runs in `--double` that print a control's value or step: faust-rs keeps
     control zones in single precision even in a double program, faustwasm's
     `-double` makes them double, so a step of 0.01 lists as `0.01` instead of
     `0.009999999776482582`, and `--check width` measures slightly different gaps.
   - 3 `--freqresp` runs whose numbers differ at the level of rounding noise (a
     stop band at -340 dB instead of -327 dB, a deviation of 1.3e-6 instead of
     1.7e-6 in single precision).
-  - 9 runs where clap's text differs: `--help`, `--version`, the `Usage:` line of
+  - 11 runs where clap's text differs: `--help`, `--version`, the `Usage:` line of
     a usage error, the "did you mean" tip.
+  - 1 run with `--engine llvm` (`-v --format json`): not portable.
+  - 1 polyphonic render whose effect has more outputs than the voices
+    (`poly_widen.dsp`): faustwasm stops on an out-of-bounds memory access.
+- `--svg` with `--non-finite` or `--repeat` is refused with exit status 1, as
+  this port refuses the other options of a render beside `--svg`; faust-rs's
+  clap refuses them as usage errors (status 2).
 
 **Polyphony is faustwasm's.** `--nvoices` compiles the voices and the effect
 as faustwasm's polyphonic factories and renders them with
@@ -302,15 +324,24 @@ not portable. The first two are in faustwasm 0.24.0:
 - `npm test` builds and runs:
   - `test/unit.test.mjs`: number formats, BS.1770 on reference signals (997 Hz
     at 0 dBFS reads -3.01 LUFS; -20 dBFS stereo reads -20 LUFS; loudness range of
-    two levels 10 dB apart), true peak, parsers, audio files.
+    two levels 10 dB apart), true peak, parsers, audio files, the passes of
+    `--repeat` (fastest, median, spread), `--non-finite` and `--repeat` read.
   - `test/freqresp.test.mjs`: the long shifts of the time-invariance check; a
     lowpass swept by a slow LFO caught at its peak (`test/dsp/slow_lfo.dsp`) is
     refused; a linear filter passes and reports them.
-  - `test/rust.test.mjs`: 28 commands run by both probes (oscillators, filters
+  - `test/options.test.mjs`: what cannot be compared with faust-rs byte for
+    byte: the `provenance` of every JSON document and of `-v --format json`,
+    the passes of `--time --repeat` (the reported time is the fastest; the
+    samples are those of a render without it), the refusals of `--repeat` and
+    `--non-finite`.
+  - `test/rust.test.mjs`: 55 commands run by both probes (oscillators, filters
     with `--freqresp`, envelopes with `--describe`, LUFS, polyphonic notes and
-    chords, `--eval`, errors), compared number by number. faust-rs's probe is
-    looked up as `FAUSTPROBE_RUST`, then `/usr/local/bin/faustprobe`, then `faustprobe` on the PATH. A build that
-    predates the BS.1770 descriptors skips the LUFS cases.
+    chords, `--eval`, `--non-finite report`, `--list-params --format json`,
+    errors), compared number by number, the `provenance` objects left out.
+    faust-rs's probe is looked up as `FAUSTPROBE_RUST`, then
+    `/usr/local/bin/faustprobe`, then `faustprobe` on the PATH. A build that
+    predates the BS.1770 descriptors skips the LUFS cases, one that predates
+    `--non-finite`, `--repeat` and the provenance skips theirs.
 - `node tools/snapshots.mjs [FAUST_RS_DIR]` replays faust-rs's snapshot corpus
   and sorts the runs (`--show` writes the differing recordings, `--json` writes a
   report).

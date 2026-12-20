@@ -88,7 +88,15 @@ function stream(label, text, timed, tmp) {
     if (bytes.length > TEXT_LIMIT) return `--- ${label} (fingerprint)\n${fingerprint(bytes)}\n`;
     let t = text.split(tmp).join(TMP).split(crate).join(CRATE);
     if (timed) t = maskTime(t);
-    return `--- ${label}\n${t}\n`;
+    return `--- ${label}\n${withoutProvenance(t)}\n`;
+}
+
+/**
+ * A text without the `provenance` object of its JSON documents, which names
+ * the implementation that wrote them and so differs by design.
+ */
+function withoutProvenance(text) {
+    return text.replace(/^ *"provenance": \{\n(?:.*\n)*? *\},?\n/gm, '');
 }
 
 function withoutFingerprints(rec) {
@@ -151,7 +159,7 @@ const files = fs.readdirSync(expectedDir).filter((f) => f.endsWith('.txt') && (!
 process.chdir(crate);
 const results = [];
 for (const file of files) {
-    const recorded = fs.readFileSync(path.join(expectedDir, file), 'utf8');
+    const recorded = withoutProvenance(fs.readFileSync(path.join(expectedDir, file), 'utf8'));
     const first = recorded.split('\n')[0];
     // the recording joins the arguments with spaces: a run of k > 1 spaces
     // stood around an argument of k - 2 spaces (`--eval ' '`)

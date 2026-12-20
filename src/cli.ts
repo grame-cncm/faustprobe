@@ -59,7 +59,19 @@ import {
     type Axis,
     type Point,
 } from './schedule.js';
-import { absorb, audioSeconds, budgetSeconds, humanSeconds, realtimeFactor, worstBudgetFraction, type Timing } from './timing.js';
+import {
+    absorb,
+    audioSeconds,
+    budgetSeconds,
+    fastestPass,
+    humanSeconds,
+    passesSpread,
+    realtimeFactor,
+    worstBudgetFraction,
+    type Passes,
+    type Timing,
+} from './timing.js';
+import { COMMIT, MODIFIED } from './build-info.js';
 import { VERSION } from './version.js';
 
 /** What the command reads and writes. */
@@ -95,6 +107,10 @@ export async function runCli(argv: string[], compiler: ProbeCompiler, io: CliIO)
         io.stdout(HELP.trimEnd());
         return 0;
     }
+    if (args.version && args.format === 'json') {
+        io.stdout(prettyJson({ provenance: provenance(compiler), schema_version: 1 }));
+        return 0;
+    }
     if (args.version) {
         io.stdout(`faustprobe ${VERSION} (TypeScript, on libfaust ${compiler.version()} through faustwasm)`);
         return 0;
@@ -108,6 +124,24 @@ export async function runCli(argv: string[], compiler: ProbeCompiler, io: CliIO)
         else io.stderr(`faustprobe: ${error.message}`);
         return 1;
     }
+}
+
+/**
+ * Which tool made a JSON document: the implementation (`rust`, `c++` or
+ * `typescript`, the three faustprobes), its version, the Git commit of its
+ * repository it was built from and whether its sources differed from it
+ * (`null` both when it was not built from a checkout), the engine that ran
+ * the program and the libfaust it ran on.
+ */
+function provenance(compiler: ProbeCompiler): Json {
+    return {
+        commit: COMMIT,
+        engine: 'wasm',
+        implementation: 'typescript',
+        libfaust: compiler.version(),
+        modified: COMMIT === null ? null : MODIFIED,
+        version: VERSION,
+    };
 }
 
 /** A compile failure: printed as libfaust wrote it, without the `faustprobe:` prefix. */
@@ -319,6 +353,7 @@ class Cli {
             rejectProtocolConflicts(a);
             if (!a.renderGiven) a.render = DEFAULT_FRAMES_IMPULSE_TEST;
         }
+        rejectReportAndRepeatConflicts(a);
         if (a.effect !== null && a.nvoices === 0) throw new Error('--effect requires --nvoices > 0');
         if (a.processName !== 'process' && a.evals.length) {
             throw new Error('--process-name cannot be combined with --eval: the expressions are the program');
@@ -342,6 +377,27 @@ class Cli {
         for (const c of controls) {
             this.io.stdout(row([c.path, c.kind, fmt.sample(c.init), fmt.sample(c.min), fmt.sample(c.max), fmt.sample(c.step)], c.kind));
         }
+    }
+
+    /**
+     * The controls of `printControls`, for the document of `--list-params
+     * --format json`: the numbers written as the table writes them with
+     * `--precision full`, at the program's width, whatever `--precision` says.
+     */
+    private controlsJson(controls: ControlMap): Json {
+        const width = new NumberFormat({ kind: 'roundtrip' }, this.args.double);
+        const number = (v: number) => {
+            const read = Number(width.sample(v));
+            return f64(Number.isNaN(read) ? v : read);
+        };
+        return [...controls].map((c) => ({
+            init: number(c.init),
+            kind: c.kind,
+            max: number(c.max),
+            min: number(c.min),
+            path: c.path,
+            step: number(c.step),
+        }));
     }
 
     // ---------------------------------------------------------------- reporting
@@ -378,7 +434,7 @@ class Cli {
     }
 
     private document(): { [k: string]: Json } {
-        return { schema_version: 1, dsp: this.args.file, sr: this.args.sr };
+        return { schema_version: 1, provenance: provenance(this.compiler), dsp: this.args.file, sr: this.args.sr };
     }
 
     private describeProgram(doc: { [k: string]: Json }, labels: string[] | null, compileSeconds: number) {
@@ -413,10 +469,10 @@ class Cli {
         return this.timeLines(compileSeconds, timing, (frame) => `frame ${frame}`);
     }
 
-    private totalTimeLines(total: Timing | null, compileSeconds: number, renders: number): string[] {
+    private totalTimeLines(total: Timing | null, compileSeconds: number, renders: number, passes: Passes | null = null): string[] {
         if (!total) return [];
         const lines = renders > 1 ? [`# time: ${renders} renders`] : [];
-        return [...lines, ...this.renderTimeLines(compileSeconds, total)];
+        return [...lines, ...this.renderTimeLines(compileSeconds, total), ...(passes ? [passesLine(passes)] : [])];
     }
 
     private timingJson(t: Timing): Json {
@@ -475,6 +531,14 @@ class Cli {
         const compiled = await this.compileFile(a.file!, a.double, a.evals);
         const probe = Probe.instantiate(compiled.factory, a.sr, a.block);
         if (a.listParams) {
+            if (a.format === 'json') {
+                const doc = this.document();
+                doc['inputs'] = probe.inputs;
+                doc['outputs'] = probe.outputs;
+                doc['controls'] = this.controlsJson(probe.controls);
+                this.printJson(doc);
+                return;
+            }
             this.printControls('path', probe.controls, fmt);
             return;
         }
@@ -530,8 +594,16 @@ class Cli {
 
         const sweepCsv = sweeping && a.format === 'csv';
         const rowsAlone = sweepCsv || a.format === 'ir';
+        const report = a.nonFinite === 'report';
         if (sweepCsv && !a.quiet) {
-            this.io.stdout([...axes.map((x) => x.path), ...measures.header(probe.outputs), ...(a.bargraphs ? bargraphPaths : [])].join(','));
+            this.io.stdout(
+                [
+                    ...axes.map((x) => x.path),
+                    ...measures.header(probe.outputs),
+                    ...(a.bargraphs ? bargraphPaths : []),
+                    ...(report ? ['non_finite_frame', 'non_finite_out'] : []),
+                ].join(',')
+            );
         }
         const annotate = beside(!a.quiet || rowsAlone);
         const allClamps = [...clampsFixed, ...axisClamps.map(([, c]) => c)];
@@ -542,10 +614,21 @@ class Cli {
         let silentPoints = 0;
         const measured: Measured[] = [];
         let total: Timing | null = null;
+        let totalPasses: Passes | null = null;
         let verificationFailure: string | null = null;
+        // the renders that turned non-finite, under `--non-finite report`
+        let nonFiniteRenders = 0;
         const needSamples = verification.requested || measures.needsSamples() || out !== null;
 
-        for (const point of points) {
+        for (const [index, point] of points.entries()) {
+            // `--repeat N`: N - 1 passes timed only, before the render that is
+            // reported, each from the same state
+            const timings: Timing[] = [];
+            for (let pass = 1; pass < (a.repeat ?? 1); pass++) {
+                this.prime(probe, fixed, point);
+                const timed = probe.render(spec, () => {});
+                if (timed.timing) timings.push(timed.timing);
+            }
             this.prime(probe, fixed, point);
             const dumping = !a.quiet && out === null;
             const streaming = dumping && a.format !== 'json' && !sweepCsv;
@@ -578,10 +661,38 @@ class Cli {
             const window = collected.map((c) => Float64Array.from(c));
             if (out !== null) this.io.writeBytes(a.out!, encodeAudio(out.format, window, out.wide, a.sr));
             const nonFinite = a.format !== 'ir' ? firstNonFinite(stats) : null;
-            const failure = this.renderFailure(stats, nonFinite, (frame) =>
-                this.failureContext(frame, this.written(probe.controls, fixed, point), schedule, probe.controls)
-            );
+            // Under `--non-finite report` a non-finite render is a result,
+            // unless a runaway that `--fail-above` sees comes first.
+            const above = firstAbove(stats);
+            const runawayFirst = above !== null && (nonFinite === null || above[1].frame <= nonFinite[1].frame);
+            const reported: NonFiniteRender | null =
+                nonFinite && report && !runawayFirst
+                    ? {
+                          channel: nonFinite[0],
+                          first: nonFinite[1],
+                          frames: stats.nonFiniteFrames,
+                          of: a.render,
+                          by: this.writtenBy(nonFinite[1].frame, this.written(probe.controls, fixed, point), schedule, probe.controls),
+                      }
+                    : null;
+            if (reported) nonFiniteRenders++;
+            const failure = reported
+                ? null
+                : this.renderFailure(stats, nonFinite, (frame) =>
+                      this.failureContext(frame, this.written(probe.controls, fixed, point), schedule, probe.controls)
+                  );
             if (failure) throw new Error(failure);
+            // the cost reported is the fastest pass's
+            let passes: Passes | null = null;
+            if (timings.length) {
+                if (stats.timing) timings.push(stats.timing);
+                const fastest = fastestPass(timings);
+                if (fastest) {
+                    passes = fastest.passes;
+                    stats.timing = timings[fastest.fastest];
+                }
+            }
+            if (passes) totalPasses = passes;
             const notes = isSilent(stats) ? this.silenceNotes(probe, spec.input) : [];
             if (notes.length) silentPoints++;
             const m = measures.measure(stats, window);
@@ -606,6 +717,7 @@ class Cli {
                 if (pointClamps.length) entry['clamped'] = pointClamps.map(clampJson);
                 if (notes.length) entry['notes'] = notes;
                 Object.assign(entry, verdict.json);
+                if (report) entry['non_finite'] = reported ? nonFiniteJson(reported) : null;
                 entry['window'] = this.windowJson(stats);
                 const reduced = measures.reducedJson(m);
                 if (reduced) entry[reduced[0]] = reduced[1];
@@ -613,12 +725,18 @@ class Cli {
                 const described = measures.describedJson(m);
                 if (described) entry['describe'] = described;
                 if (bargraphs.length) entry['bargraphs'] = Object.fromEntries(bargraphs.map(([p, v]) => [p, f64(v)]));
-                if (stats.timing) entry['timing'] = this.timingJson(stats.timing);
+                if (stats.timing) {
+                    const timing = this.timingJson(stats.timing) as { [k: string]: Json };
+                    if (passes) timing['passes'] = passesJson(passes);
+                    entry['timing'] = timing;
+                }
                 runs.push(entry);
             } else if (a.format === 'csv' && sweepCsv) {
                 const row = [...applied.map(([, v]) => displayF64(v)), ...measures.row(m, stats, fmt)];
                 if (a.bargraphs) row.push(...bargraphs.map(([, v]) => fmt.sample(v)));
+                if (report) row.push(...(reported ? [String(reported.first.frame), String(reported.channel)] : ['', '']));
                 this.io.stdout(row.join(','));
+                if (reported) this.sayAll(annotate, nonFiniteLines(reported, `row ${index + 1}: `));
             } else if (a.format === 'csv') {
                 const sink = beside(dumping);
                 this.say(
@@ -627,6 +745,7 @@ class Cli {
                 );
                 this.sayAll(sink, legend);
                 this.sayAll(sink, this.channelLines(stats));
+                if (reported) this.sayAll(sink, nonFiniteLines(reported, ''));
                 this.sayAll(sink, measures.lines(m, fmt));
                 for (const [p, v] of bargraphs) this.say(sink, `# bargraph ${p}=${fmt.sample(v)}`);
                 this.sayAll(sink, pointClamps.map(clampLine));
@@ -636,10 +755,11 @@ class Cli {
                 );
                 this.sayAll(sink, verdict.lines);
                 if (stats.timing) this.sayAll(sink, this.renderTimeLines(compiled.seconds, stats.timing));
+                if (passes) this.say(sink, passesLine(passes));
             }
             measured.push(m);
         }
-        if (rowsAlone) this.sayAll(annotate, this.totalTimeLines(total, compiled.seconds, points.length));
+        if (rowsAlone) this.sayAll(annotate, this.totalTimeLines(total, compiled.seconds, points.length, totalPasses));
         if (sweepCsv && silentPoints === points.length) {
             for (const note of this.silenceNotes(probe, spec.input)) this.say(annotate, `# note: ${note} (at every sweep point)`);
         }
@@ -651,6 +771,15 @@ class Cli {
             doc['runs'] = runs;
             this.describeProgram(doc, compiled.eval ? labels : null, compiled.seconds);
             this.printJson(doc);
+        }
+        // Every render has its row, those that turned non-finite included:
+        // the exit status says there were some.
+        if (report && nonFiniteRenders > 0) {
+            throw new Error(
+                points.length === 1
+                    ? 'render produced non-finite samples'
+                    : `${nonFiniteRenders} of ${points.length} renders produced non-finite samples`
+            );
         }
         if (verificationFailure !== null) throw new Error(verificationFailure);
     }
@@ -697,6 +826,12 @@ class Cli {
     }
 
     private failureContext(frame: number, written: [string, number][], schedule: Schedule, controls: ControlMap): string {
+        const by = this.writtenBy(frame, written, schedule, controls);
+        return writtenText(by.then, by.last);
+    }
+
+    /** The value of each written control at `frame`, and the last scheduled write before it. */
+    private writtenBy(frame: number, written: [string, number][], schedule: Schedule, controls: ControlMap): WrittenBy {
         const then: [string, number][] = [];
         const record = (p: string, v: number) => {
             const entry = then.find(([q]) => q === p);
@@ -715,7 +850,7 @@ class Cli {
                 continue;
             }
         }
-        return writtenText(then, last);
+        return { then, last };
     }
 
     // ---------------------------------------------------------------- --compare, --ref, --check
@@ -1081,6 +1216,16 @@ class Cli {
         const poly = await this.compilePoly();
         const compileSeconds = (Date.now() - started) / 1000;
         for (const w of poly.warnings) this.io.stderr(`warning: ${w}`);
+        if (a.listParams && a.format === 'json') {
+            const doc = this.document();
+            doc['nvoices'] = poly.nvoices;
+            doc['voice_inputs'] = poly.inputs;
+            doc['outputs'] = poly.outputs;
+            doc['effect'] = poly.hasEffect ? { inputs: poly.busOutputs, outputs: poly.outputs } : null;
+            doc['controls'] = this.controlsJson(poly.voiceControls());
+            this.printJson(doc);
+            return;
+        }
         if (a.listParams) {
             this.io.stdout(
                 `${poly.nvoices} voice(s), ${poly.inputs} input(s)/voice, ${poly.outputs} output(s), effect: ${
@@ -1363,6 +1508,8 @@ class Cli {
                 ['--nvoices', a.nvoices > 0],
                 ['--list-params', a.listParams],
                 ['--out', a.out !== null],
+                ['--non-finite', a.nonFinite !== 'fail'],
+                ['--repeat', a.repeat !== null],
             ],
             (flag) => `${flag} cannot be combined with --svg, which draws the program and renders nothing`
         );
@@ -1392,12 +1539,72 @@ class Cli {
     }
 }
 
+/** The value of each written control at a frame, and the last scheduled write before it. */
+interface WrittenBy {
+    then: [string, number][];
+    last: [number, string, number] | null;
+}
+
+/** What a `WrittenBy` says, one line per fact, unindented. */
+function writtenLines(then: [string, number][], last: [number, string, number] | null): string[] {
+    const lines = [
+        then.length
+            ? `controls written by then: ${then.map(([p, v]) => `${p}=${displayF64(v)}`).join(' ')}`
+            : 'controls then: all at their initial values',
+    ];
+    if (last) lines.push(`last scheduled write before it: frame ${last[0]}, ${last[1]}=${displayF64(last[2])}`);
+    return lines;
+}
+
+/** `writtenLines` as the end of a failure's message. */
 function writtenText(then: [string, number][], last: [number, string, number] | null): string {
-    let text = then.length
-        ? `\n  controls written by then: ${then.map(([p, v]) => `${p}=${displayF64(v)}`).join(' ')}`
-        : '\n  controls then: all at their initial values';
-    if (last) text += `\n  last scheduled write before it: frame ${last[0]}, ${last[1]}=${displayF64(last[2])}`;
-    return text;
+    return writtenLines(then, last)
+        .map((line) => `\n  ${line}`)
+        .join('');
+}
+
+/** A render that turned non-finite, under `--non-finite report`: a result, with what a failure would have said. */
+interface NonFiniteRender {
+    /** The output and the first non-finite sample of the render. */
+    channel: number;
+    first: Located;
+    /** Frames with a non-finite sample on any output, and frames rendered. */
+    frames: number;
+    of: number;
+    /** The controls written by its frame. */
+    by: WrittenBy;
+}
+
+/** Its `# non-finite:` lines, each prefixed with `tag` (`row 2: ` in a sweep). */
+function nonFiniteLines(r: NonFiniteRender, tag: string): string[] {
+    return [
+        `frame ${r.first.frame}, out${r.channel} (${nonFiniteName(r.first.value)}); ${r.frames} of ${r.of} frames affected`,
+        ...writtenLines(r.by.then, r.by.last),
+    ].map((line) => `# non-finite: ${tag}${line}`);
+}
+
+/** Its `non_finite` object in a JSON run. */
+function nonFiniteJson(r: NonFiniteRender): Json {
+    return {
+        controls: Object.fromEntries(r.by.then.map(([p, v]) => [p, f64(v)])),
+        frame: r.first.frame,
+        frames: r.frames,
+        last_scheduled_write: r.by.last ? { frame: r.by.last[0], path: r.by.last[1], value: f64(r.by.last[2]) } : null,
+        output: r.channel,
+        value: nonFiniteName(r.first.value),
+    };
+}
+
+/** The `# time:` line of `--repeat`: the N passes' `compute` times. */
+function passesLine(p: Passes): string {
+    return `# time: ${p.count} passes: compute min ${humanSeconds(p.min)}, median ${humanSeconds(p.median)}, max ${humanSeconds(
+        p.max
+    )}, spread ${threeDigits(100 * passesSpread(p))}%`;
+}
+
+/** `passesLine` for the JSON documents: the `passes` of a `timing`. */
+function passesJson(p: Passes): Json {
+    return { count: p.count, max_s: f64(p.max), median_s: f64(p.median), min_s: f64(p.min), spread: f64(passesSpread(p)) };
 }
 
 /** One frame of the `.ir` text. */
@@ -1410,6 +1617,33 @@ function irLine(frame: number, samples: ArrayLike<number>): string {
         line += ' ' + text.padStart(8);
     }
     return line;
+}
+
+/** Refuses `--non-finite report` and `--repeat` where they do not apply, and a `--repeat` of no pass. */
+function rejectReportAndRepeatConflicts(a: Args) {
+    const otherModes: [string, boolean][] = [
+        ['--nvoices', a.nvoices > 0],
+        ['--freqresp', a.freqresp !== null],
+    ];
+    if (a.nonFinite === 'report') {
+        refuse(
+            [
+                ...otherModes,
+                ['--compare', a.compare !== null],
+                ['--ref', a.reference !== null],
+                ['--check', a.checks.length > 0],
+                ['--format ir', a.format === 'ir'],
+            ],
+            (flag) => `--non-finite report cannot be combined with ${flag}: it reports a plain render, a sweep or --points`
+        );
+    }
+    if (a.repeat !== null) {
+        if (a.repeat === 0) throw new Error('--repeat takes a number of passes, at least 1');
+        refuse(
+            [['--sweep', a.sweeps.length > 0], ['--points', a.points !== null], ...otherModes],
+            (flag) => `--repeat cannot be combined with ${flag}: it times the passes of one render`
+        );
+    }
 }
 
 function rejectProtocolConflicts(a: Args) {
@@ -1437,6 +1671,8 @@ function rejectProtocolConflicts(a: Args) {
             ['--compare/--ref/--check', verificationRequested(a)],
             ['--freqresp', a.freqresp !== null],
             ['--svg', a.svg !== null],
+            ['--non-finite', a.nonFinite !== 'fail'],
+            ['--repeat', a.repeat !== null],
         ] as [string, boolean][]
     )
         .filter(([, g]) => g)

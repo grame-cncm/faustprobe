@@ -34,6 +34,15 @@ export function rust(args) {
     return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
+/**
+ * A JSON document without its `provenance` object, which names the
+ * implementation that wrote it and so differs by design (and is missing
+ * from faust-rs builds that predate it).
+ */
+export function withoutProvenance(text) {
+    return text.replace(/^ *"provenance": \{\n(?:.*\n)*? *\},?\n/gm, '');
+}
+
 const NUMBER = /^-?(\d+(\.\d+)?([eE][-+]?\d+)?|inf|NaN)/;
 
 /** Text and numbers, a number being one no word character precedes. */
@@ -60,8 +69,8 @@ export function tokens(text) {
  * relative gap seen, the first disagreement.
  */
 export function close(expected, actual, { rel = 1e-9, abs = 1e-12 } = {}) {
-    const want = tokens(expected);
-    const got = tokens(actual);
+    const want = tokens(withoutProvenance(expected));
+    const got = tokens(withoutProvenance(actual));
     let worst = 0;
     for (let k = 0; k < Math.min(want.length, got.length); k++) {
         const [a, b] = [want[k], got[k]];

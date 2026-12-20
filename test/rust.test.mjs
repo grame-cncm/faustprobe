@@ -55,6 +55,25 @@ const CASES = [
     ['clamped value', ['--double', '-n', '16', '--quiet', '--clamp', '--set', 'gain=7', d('osc.dsp')], { rel: 1e-12 }],
     ['non-finite refusal', ['--double', '-n', '64', '--quiet', '--in', 'dc', '--set', 't60=10', '--fail-above', '20', d('decay.dsp')], { rel: 1e-12 }],
     ['freqresp refuses a non-linear program', ['--double', '-n', '1024', '--freqresp', '8', d('synth.dsp')], { rel: 0 }],
+    ['--non-finite report, plain render', ['--double', '--quiet', '-n', '64', '--in', 'dc', '--at', '5', 'h=0.5', '--at', '10', 'g=1', '--non-finite', 'report', d('nan_sqrt.dsp')], { rel: 1e-12, report: true }],
+    ['--non-finite report, finite render', ['--double', '--quiet', '-n', '8', '--in', 'dc', '--non-finite', 'report', d('nan_sqrt.dsp')], { rel: 1e-12, report: true }],
+    ['--non-finite report, sweep', ['--double', '-n', '64', '--in', 'dc', '--sweep', 'g=0,1,0.25', '--reduce', 'peak', '--non-finite', 'report', d('nan_sqrt.dsp')], { rel: 1e-12, report: true }],
+    ['--non-finite report, --points', ['--double', '-n', '64', '--in', 'dc', '--points', d('nan_points.csv'), '--at', '20', 'h=2', '--non-finite', 'report', d('nan_sqrt.dsp')], { rel: 1e-12, report: true }],
+    ['--non-finite report, JSON', ['--double', '-n', '64', '--in', 'dc', '--sweep', 'g=0,1', '--at', '10', 'h=0.2', '--format', 'json', '--non-finite', 'report', d('nan_sqrt.dsp')], { rel: 1e-12, report: true }],
+    ['--non-finite report, a runaway first', ['--double', '--quiet', '-n', '16', '--in', 'dc', '--set', 'g=1', '--fail-above', '0.1', '--non-finite', 'report', d('nan_sqrt.dsp')], { rel: 1e-12, report: true }],
+    ['--non-finite report refuses --nvoices', ['--nvoices', '2', '--non-finite', 'report', d('nan_sqrt.dsp')], { rel: 0, report: true }],
+    ['--non-finite report refuses --check', ['--check', 'reset', '--non-finite', 'report', d('nan_sqrt.dsp')], { rel: 0, report: true }],
+    ['--non-finite report refuses --format ir', ['--format', 'ir', '--non-finite', 'report', d('nan_sqrt.dsp')], { rel: 0, report: true }],
+    ['--non-finite report refuses --freqresp', ['--freqresp', '8', '--non-finite', 'report', d('nan_sqrt.dsp')], { rel: 0, report: true }],
+    ['--protocol impulse-test refuses --non-finite', ['--protocol', 'impulse-test', '--non-finite', 'report', d('nan_sqrt.dsp')], { rel: 0, report: true }],
+    ['--list-params --format json', ['--list-params', '--format', 'json', d('filt.dsp')], { rel: 0, report: true }],
+    ['--list-params --format json, nan_sqrt', ['--list-params', '--format', 'json', d('nan_sqrt.dsp')], { rel: 0, report: true }],
+    ['--nvoices --list-params --format json', ['--nvoices', '4', '--list-params', '--format', 'json', d('synth.dsp')], { rel: 0, report: true }],
+    ['-v --format json', ['-v', '--format', 'json'], { rel: 0, report: true }],
+    ['--format=json --version', ['--format=json', '--version'], { rel: 0, report: true }],
+    ['--repeat 0', ['--time', '--repeat', '0', d('osc.dsp')], { rel: 0, report: true }],
+    ['--repeat refuses --sweep', ['--time', '--repeat', '3', '--sweep', 'gain=0.1,0.2', d('osc.dsp')], { rel: 0, report: true }],
+    ['--repeat refuses --nvoices', ['--time', '--repeat', '3', '--nvoices', '2', d('synth.dsp')], { rel: 0, report: true }],
 ];
 
 /** Whether faust-rs's probe knows the BS.1770 descriptors (from 0.9.8's later builds). */
@@ -76,8 +95,14 @@ const POLY_AS_FAUSTWASM =
  */
 const MONO_GRID = RUST !== null && /in 1 block\b/.test(rust(['-n', '4', '--block', '4', '--at', '1', 'gain=1', '--quiet', '--time', d('meter.dsp')]).stdout);
 
+/** Whether faust-rs's probe has the short batch of the audit: --non-finite, --repeat, JSON lists and provenance. */
+const KNOWS_REPORT = RUST !== null && rust(['--non-finite', 'report', '-n', '1', '--quiet', d('osc.dsp')]).status === 0;
+
 function skipOf(args, tolerance) {
     if (!RUST) return 'faust-rs faustprobe is not installed';
+    if (!KNOWS_REPORT && tolerance.report) {
+        return `${RUST} predates --non-finite, --repeat and the provenance: set FAUSTPROBE_RUST to a newer build`;
+    }
     if (!POLY_AS_FAUSTWASM && args.includes('--nvoices') && !args.includes('--list-params')) {
         return `${RUST} predates faust-rs's faustwasm polyphony: set FAUSTPROBE_RUST to a newer build`;
     }

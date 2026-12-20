@@ -9,6 +9,7 @@ import { parseNote, parseAt, parsePoints } from '../dist/schedule.js';
 import { parseArgs } from '../dist/args.js';
 import { white, parseInput } from '../dist/render.js';
 import { decodeAudio, encodeAudio } from '../dist/audio.js';
+import { fastestPass, passesSpread } from '../dist/timing.js';
 
 test("numbers print as Rust's {:?} and {} print them", () => {
     assert.equal(debugF64(1), '1.0');
@@ -106,4 +107,31 @@ test('audio files round-trip', () => {
         const back = decodeAudio(name, bytes);
         assert.deepEqual(back.channels.map((c) => Array.from(c)), ch.map((c) => Array.from(c)), name);
     }
+});
+
+test('--repeat keeps the fastest pass, the first of two equal ones, and says the spread', () => {
+    const pass = (frame, us) => ({ sampleRate: 1000, frames: 100, blocks: 1, computeSeconds: us * 1e-6, worst: { frame, frames: 100, seconds: us * 1e-6 } });
+    // odd count: the middle time; the fastest is the second pass
+    let { passes, fastest } = fastestPass([pass(0, 600), pass(1, 400), pass(2, 900)]);
+    assert.equal(fastest, 1);
+    assert.equal(passes.count, 3);
+    assert.ok(Math.abs(passes.min - 4e-4) < 1e-12);
+    assert.ok(Math.abs(passes.median - 6e-4) < 1e-12);
+    assert.ok(Math.abs(passes.max - 9e-4) < 1e-12);
+    assert.ok(Math.abs(passesSpread(passes) - 1.25) < 1e-9);
+    // even count: the mean of the two middle times; a tie keeps the first
+    ({ passes, fastest } = fastestPass([pass(0, 500), pass(1, 300), pass(2, 300), pass(3, 700)]));
+    assert.equal(fastest, 1);
+    assert.ok(Math.abs(passes.median - 4e-4) < 1e-12);
+    assert.equal(fastestPass([]), null);
+});
+
+test('--non-finite and --repeat are read as faust-rs reads them', () => {
+    const file = ['x.dsp'];
+    assert.equal(parseArgs(file).nonFinite, 'fail');
+    assert.equal(parseArgs(['--non-finite', 'report', ...file]).nonFinite, 'report');
+    assert.throws(() => parseArgs(['--non-finite', 'skip', ...file]), /invalid value 'skip' for '--non-finite <fail\|report>'/);
+    assert.equal(parseArgs(['--time', '--repeat', '5', ...file]).repeat, 5);
+    assert.throws(() => parseArgs(['--repeat', '5', ...file]), /required arguments were not provided:\n  --time$/);
+    assert.throws(() => parseArgs(['--time', '--repeat', 'x', ...file]), /invalid value 'x' for '--repeat'/);
 });

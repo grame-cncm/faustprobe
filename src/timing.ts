@@ -39,6 +39,40 @@ export function absorb(total: Timing, other: Timing): void {
     total.computeSeconds += other.computeSeconds;
 }
 
+/**
+ * The `compute` times of several passes of one render (`--time --repeat N`):
+ * one run's time is noise on top of the cost, a scheduler's or a cache's,
+ * which only adds, so the least of several is the estimate, and their spread
+ * says how much to trust it.
+ */
+export interface Passes {
+    count: number;
+    /** The fastest pass's `compute` time, in seconds. */
+    min: number;
+    /** The median, the mean of the two middle times for an even count. */
+    median: number;
+    /** The slowest pass's. */
+    max: number;
+}
+
+/** The passes of these timings and the index of the fastest, the first of two equal ones; null when there are none. */
+export function fastestPass(timings: Timing[]): { passes: Passes; fastest: number } | null {
+    if (!timings.length) return null;
+    let fastest = 0;
+    timings.forEach((t, i) => {
+        if (t.computeSeconds < timings[fastest].computeSeconds) fastest = i;
+    });
+    const seconds = timings.map((t) => t.computeSeconds).sort((x, y) => x - y);
+    const count = seconds.length;
+    const median = count % 2 === 1 ? seconds[(count - 1) / 2] : (seconds[count / 2 - 1] + seconds[count / 2]) / 2;
+    return { passes: { count, min: seconds[0], median, max: seconds[count - 1] }, fastest };
+}
+
+/** How far the slowest pass is above the fastest, as a fraction of the fastest. */
+export function passesSpread(p: Passes): number {
+    return (p.max - p.min) / p.min;
+}
+
 const now: () => number =
     typeof performance !== 'undefined' ? () => performance.now() / 1000 : () => Date.now() / 1000;
 

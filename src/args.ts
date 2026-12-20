@@ -35,6 +35,8 @@ export interface Args {
     compareOutputs: number[];
     checks: string[];
     failAbove: number | null;
+    /** `--non-finite`: a non-finite render is an error (`fail`) or a result (`report`). */
+    nonFinite: 'fail' | 'report';
     format: Format;
     sweeps: string[];
     points: string | null;
@@ -52,6 +54,8 @@ export interface Args {
     effect: string | null;
     voiceStopLevel: number;
     time: boolean;
+    /** `--repeat N`: the passes `--time` renders. */
+    repeat: number | null;
     freqresp: string | null;
     settle: number;
     linearityTolerance: number | null;
@@ -97,6 +101,7 @@ function defaults(): Args {
         compareOutputs: [],
         checks: [],
         failAbove: null,
+        nonFinite: 'fail',
         format: 'csv',
         sweeps: [],
         points: null,
@@ -114,6 +119,7 @@ function defaults(): Args {
         effect: null,
         voiceStopLevel: 0.00003162,
         time: false,
+        repeat: null,
         freqresp: null,
         settle: 0,
         linearityTolerance: null,
@@ -237,6 +243,7 @@ const VALUED = new Set([
     '--compare-outputs',
     '--check',
     '--fail-above',
+    '--non-finite',
     '--format',
     '--sweep',
     '--points',
@@ -260,6 +267,7 @@ const VALUED = new Set([
     '--blocks',
     '--fd-step',
     '--fd-tolerance',
+    '--repeat',
     '--freqresp',
     '--settle',
     '--linearity-tolerance',
@@ -467,6 +475,15 @@ export function parseArgs(argv: string[]): Args {
             case '--fail-above':
                 a.failAbove = float(name, v);
                 break;
+            case '--non-finite':
+                if (v !== 'fail' && v !== 'report') {
+                    throw new UsageError(`error: invalid value '${v}' for '--non-finite <fail|report>'\n  [possible values: fail, report]`);
+                }
+                a.nonFinite = v;
+                break;
+            case '--repeat':
+                a.repeat = usize(name, v);
+                break;
             case '--format':
                 if (v !== 'csv' && v !== 'ir' && v !== 'json') {
                     throw new UsageError(`error: invalid value '${v}' for '--format <FORMAT>'\n  [possible values: csv, ir, json]`);
@@ -578,6 +595,7 @@ export function parseArgs(argv: string[]): Args {
         if (why) throw new Error(`${flag} is not available in this port of faustprobe to faustwasm: ${why}`);
     }
     for (const [flag, needs] of [
+        ['--repeat', '--time'],
         ['--describe-hop', '--describe'],
         ['--describe-fft', '--describe'],
         ['--lufs-weights', '--describe'],
@@ -590,7 +608,8 @@ export function parseArgs(argv: string[]): Args {
         ['--draw-route-frame', '--svg'],
     ]) {
         if (given.has(flag) && !given.has(needs)) {
-            throw new UsageError(`error: the following required arguments were not provided:\n  ${needs} ${needs === '--svg' ? '<DIR>' : '<LIST>'}`);
+            const shown = needs === '--svg' ? '--svg <DIR>' : needs === '--time' ? '--time' : `${needs} <LIST>`;
+            throw new UsageError(`error: the following required arguments were not provided:\n  ${shown}`);
         }
     }
     if (a.points !== null && a.sweeps.length) {
@@ -633,7 +652,8 @@ Program:
       --double / --single      Internal precision (default single, as faust-rs)
       --mcd N, --dlt N, --check-table 0|1, --ftz 0|1|2, --vec, --vs N, --lv 0|1,
       --scheduling-strategy N  Compiler options, passed to libfaust
-  -v, --version                Print the version of the probe and of libfaust
+  -v, --version                Print the version of the probe and of libfaust; with
+                               --format json, the provenance document
 
 Render:
       --sr <SR>                Sample rate in Hz [default: 44100]
@@ -647,15 +667,22 @@ Render:
       --at <FRAME> <PATH=VALUE>  Set a control at an exact frame (repeatable)
       --skip <N>               Exclude the first N frames from dump and statistics
       --every <N>              Print one frame out of N
-      --list-params            List the controls and bargraphs, and exit
+      --list-params            List the controls and bargraphs, and exit (a document
+                               with --format json)
       --bargraphs              Add the bargraphs (block rate) to the rows
       --quiet                  Statistics only, no per-frame dump
       --precision <N|full>     Shortest round-trip text (default) or N fixed decimals
       --out <FILE>             Write the window to .npy, .wav, .f64 or .f32
       --format <FORMAT>        csv, ir or json [default: csv]
       --fail-above <LEVEL>     Fail when a sample exceeds LEVEL in magnitude
+      --non-finite <fail|report>  A render with a non-finite sample is an error (fail,
+                               the default) or a result (report): # non-finite: lines,
+                               non_finite_frame/non_finite_out columns, a non_finite
+                               object per JSON run, exit status 1 at the end
       --protocol <PROTOCOL>    free or impulse-test [default: free]
       --time                   Report what the compilation and the compute calls cost
+      --repeat <N>             Under --time, render N times from the same state and
+                               report the fastest pass, with the min, median, max, spread
 
 Sweeps and measures:
       --sweep <PATH=V1,V2,...> Sweep a control (repeatable: cartesian product)

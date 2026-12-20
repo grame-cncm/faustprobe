@@ -1,0 +1,86 @@
+// The options of the audit's short batch that faust-rs's probe cannot be
+// compared with byte for byte: the durations of --repeat, and the provenance,
+// which names this implementation. Run in-process, no faust-rs needed.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { ts } from './helpers.mjs';
+
+const d = (f) => `test/dsp/${f}`;
+process.chdir(new URL('..', import.meta.url).pathname);
+
+const PROVENANCE_KEYS = ['commit', 'engine', 'implementation', 'libfaust', 'modified', 'version'];
+
+function checkProvenance(p) {
+    assert.deepEqual(Object.keys(p).sort(), PROVENANCE_KEYS);
+    assert.equal(p.implementation, 'typescript');
+    assert.equal(p.engine, 'wasm');
+    assert.match(p.version, /^\d+\.\d+\.\d+$/);
+    assert.match(p.libfaust, /^\d+\.\d+\.\d+/);
+    assert.ok(p.commit === null || /^[0-9a-f]{40}$/.test(p.commit), p.commit);
+    assert.ok(p.commit === null ? p.modified === null : typeof p.modified === 'boolean');
+}
+
+test('-v --format json prints the provenance alone', async () => {
+    for (const args of [['-v', '--format', 'json'], ['--format=json', '--version']]) {
+        const r = await ts(args);
+        assert.equal(r.status, 0, r.stderr);
+        const doc = JSON.parse(r.stdout);
+        assert.deepEqual(Object.keys(doc).sort(), ['provenance', 'schema_version']);
+        assert.equal(doc.schema_version, 1);
+        checkProvenance(doc.provenance);
+    }
+    const plain = await ts(['-v']);
+    assert.match(plain.stdout, /^faustprobe \S+ \(TypeScript/);
+});
+
+test('every JSON document carries the provenance', async () => {
+    for (const args of [
+        ['-n', '16', '--format', 'json', d('osc.dsp')],
+        ['--list-params', '--format', 'json', d('osc.dsp')],
+        ['-n', '1024', '--freqresp', '4', '--format', 'json', d('filt.dsp')],
+        ['--nvoices', '2', '-n', '256', '--note', '60@0..100', '--format', 'json', d('synth.dsp')],
+    ]) {
+        const r = await ts(args);
+        assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`);
+        checkProvenance(JSON.parse(r.stdout).provenance);
+    }
+});
+
+test('--time --repeat reports the fastest of N passes and their spread', async () => {
+    const text = await ts(['--double', '--quiet', '--time', '--repeat', '4', '-n', '4096', d('filt.dsp')]);
+    assert.equal(text.status, 0, text.stderr);
+    const lines = text.stdout.trimEnd().split('\n');
+    assert.match(lines.at(-1), /^# time: 4 passes: compute min \S+ \S+, median \S+ \S+, max \S+ \S+, spread [\d.]+%$/);
+    assert.match(lines.at(-2), /^# time: worst block: /);
+    // the samples are those of a render without --repeat
+    const once = await ts(['--double', '--quiet', '-n', '4096', d('filt.dsp')]);
+    assert.equal(lines.filter((l) => l.startsWith('# out')).join('\n'), once.stdout.split('\n').filter((l) => l.startsWith('# out')).join('\n'));
+
+    const json = await ts(['--double', '--format', 'json', '--time', '--repeat', '3', '-n', '4096', d('filt.dsp')]);
+    assert.equal(json.status, 0, json.stderr);
+    const timing = JSON.parse(json.stdout).runs[0].timing;
+    const p = timing.passes;
+    assert.deepEqual(Object.keys(p).sort(), ['count', 'max_s', 'median_s', 'min_s', 'spread']);
+    assert.equal(p.count, 3);
+    assert.ok(p.min_s <= p.median_s && p.median_s <= p.max_s);
+    assert.equal(timing.compute_s, p.min_s, 'the time reported is the fastest pass');
+    assert.ok(Math.abs(p.spread - (p.max_s - p.min_s) / p.min_s) < 1e-12);
+});
+
+test('--repeat and --non-finite are refused where they do not apply', async () => {
+    const cases = [
+        [['--repeat', '3', d('osc.dsp')], 2, /required arguments were not provided:\n  --time/],
+        [['--time', '--repeat', '0', d('osc.dsp')], 1, /--repeat takes a number of passes, at least 1/],
+        [['--time', '--repeat', '2', '--points', d('points.csv'), d('osc.dsp')], 1, /--repeat cannot be combined with --points: it times the passes of one render/],
+        [['--time', '--repeat', '2', '-n', '1024', '--freqresp', '4', d('filt.dsp')], 1, /--repeat cannot be combined with --freqresp/],
+        [['--non-finite', 'report', '--compare', d('osc.dsp'), d('osc.dsp')], 1, /--non-finite report cannot be combined with --compare: it reports a plain render, a sweep or --points/],
+        [['--non-finite', 'report', '--svg', 'out', d('osc.dsp')], 1, /--non-finite cannot be combined with --svg/],
+        [['--protocol', 'impulse-test', '--time', '--repeat', '2', d('osc.dsp')], 1, /remove .*--repeat$/m],
+    ];
+    for (const [args, status, message] of cases) {
+        const r = await ts(args);
+        assert.equal(r.status, status, `${args.join(' ')}: ${r.stderr}`);
+        assert.match(r.stderr, message, args.join(' '));
+    }
+});

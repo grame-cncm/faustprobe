@@ -17,6 +17,22 @@ vs stderr), number formatting and JSON schema follow it wherever libfaust
 allows. A difference from faust-rs is either a bug or a documented limitation
 (README, "Differences from faust-rs's probe").
 
+**The three implementations change together**, so that the tools do not
+drift apart: faust-rs's probe, the C++ port in the Faust repository
+([grame-cncm/faust](https://github.com/grame-cncm/faust), `tools/faustprobe`,
+libfaust and the LLVM JIT) and this one.
+
+- Any change to what the tool does (an option, a mode, a message, the text or
+  JSON output, an exit status, a default) is made in the three in the same
+  batch of work, faust-rs first. A command must give the same result whichever
+  implementation runs it, and a script written against one must work against
+  the others.
+- A fix of a behaviour the three share is checked in the other two, and made
+  there too if they have the same fault.
+- A change that stays in this port alone is a refactoring that leaves the
+  output unchanged, a fix of a fault only this port has, or a limitation of
+  faustwasm, listed in the README's differences.
+
 ## Layout
 
 - `src/index.ts`: the browser-safe library. Nothing under `src/` except

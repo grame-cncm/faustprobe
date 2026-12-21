@@ -287,6 +287,40 @@ export class StatsAccumulator {
     }
 }
 
+/**
+ * `--segment`: the statistics of the window cut in segments of `len` frames
+ * from its first frame, the last one shorter; frames before the window are
+ * not given to it.
+ */
+export class Segmenter {
+    private current: [number, StatsAccumulator] | null = null;
+    private readonly done: RenderStats[] = [];
+
+    constructor(
+        private readonly len: number,
+        private readonly channels: number,
+        private readonly double: boolean
+    ) {}
+
+    /** Records one frame of the window. */
+    push(frame: number, samples: ArrayLike<number>): void {
+        if (this.current && frame >= this.current[0] + this.len) this.close();
+        if (!this.current) this.current = [frame, new StatsAccumulator(this.channels, frame, null, this.double)];
+        this.current[1].push(frame, samples);
+    }
+
+    private close(): void {
+        if (this.current) this.done.push(this.current[1].finish());
+        this.current = null;
+    }
+
+    /** The statistics of each segment, in order. */
+    finish(): RenderStats[] {
+        this.close();
+        return this.done;
+    }
+}
+
 const SPLITTER = 134217729; // 2^27 + 1
 
 /**

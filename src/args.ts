@@ -32,9 +32,13 @@ export interface Args {
     setB: string[];
     tolerance: number | null;
     relTolerance: number | null;
+    /** `--tolerance-db DB`: the relative tolerance in decibels. */
+    toleranceDb: number | null;
     compareOutputs: number[];
     checks: string[];
     failAbove: number | null;
+    /** `--segment SECONDS`: the window measured in segments too. */
+    segment: number | null;
     /** `--non-finite`: a non-finite render is an error (`fail`) or a result (`report`). */
     nonFinite: 'fail' | 'report';
     format: Format;
@@ -98,9 +102,11 @@ function defaults(): Args {
         setB: [],
         tolerance: null,
         relTolerance: null,
+        toleranceDb: null,
         compareOutputs: [],
         checks: [],
         failAbove: null,
+        segment: null,
         nonFinite: 'fail',
         format: 'csv',
         sweeps: [],
@@ -240,9 +246,11 @@ const VALUED = new Set([
     '--set-b',
     '--tolerance',
     '--rel-tolerance',
+    '--tolerance-db',
     '--compare-outputs',
     '--check',
     '--fail-above',
+    '--segment',
     '--non-finite',
     '--format',
     '--sweep',
@@ -466,6 +474,9 @@ export function parseArgs(argv: string[]): Args {
             case '--rel-tolerance':
                 a.relTolerance = float(name, v);
                 break;
+            case '--tolerance-db':
+                a.toleranceDb = float(name, v);
+                break;
             case '--compare-outputs':
                 a.compareOutputs.push(...v.split(',').map((x) => usize(name, x)));
                 break;
@@ -474,6 +485,9 @@ export function parseArgs(argv: string[]): Args {
                 break;
             case '--fail-above':
                 a.failAbove = float(name, v);
+                break;
+            case '--segment':
+                a.segment = float(name, v);
                 break;
             case '--non-finite':
                 if (v !== 'fail' && v !== 'report') {
@@ -679,6 +693,10 @@ Render:
                                the default) or a result (report): # non-finite: lines,
                                non_finite_frame/non_finite_out columns, a non_finite
                                object per JSON run, exit status 1 at the end
+      --segment <SECONDS>      Also measure the window in segments of SECONDS: per
+                               segment and output, the statistics and the first
+                               non-finite sample (# segment lines, a JSON segments
+                               array); one plain render only
       --protocol <PROTOCOL>    free or impulse-test [default: free]
       --time                   Report what the compilation and the compute calls cost
       --repeat <N>             Under --time, render N times from the same state and
@@ -701,8 +719,12 @@ Comparisons:
       --ref <FILE>             Compare with saved samples (.npy, .wav, .f64, .f32)
       --set-a / --set-b <PATH=VALUE>  --set for FILE / OTHER only
       --tolerance <ABS>, --rel-tolerance <REL>  Accepted difference (default: bit equality)
+      --tolerance-db <DB>      --rel-tolerance in decibels (-60 is 1e-3); every
+                               comparison then reports max_db, to 0.01 dB
       --compare-outputs <N,...>  Outputs compared
-      --check <CHECK>          block[=N,...], reset, determinism, width, all
+      --check <CHECK>          block[=N,...], reset, reinit=SR0[,SR1,...] (initialized
+                               at SR0, run, initialized again at --sr), determinism,
+                               width, all (but reinit)
 
 Frequency response:
       --freqresp <N[:FMIN:FMAX]>  Response of a linear program from its impulse response

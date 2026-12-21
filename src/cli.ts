@@ -43,6 +43,7 @@ import {
     firstNonFinite,
     isSilent,
     parseInputWith,
+    Segmenter,
     type InputMode,
     type Located,
     type RenderStats,
@@ -412,6 +413,29 @@ class Cli {
         });
     }
 
+    /** `--segment`: per segment and output, the line of `channelLines`, with the first non-finite sample. */
+    private segmentLines(segments: RenderStats[]): string[] {
+        return segments.flatMap((segment, k) => {
+            const head = `# segment ${k} ${segment.windowStart}..${segment.windowStart + segment.windowLen} `;
+            return this.channelLines(segment).map((line, ch) => {
+                const first = segment.channels[ch].firstNonFinite;
+                return head + line.slice(2) + (first ? ` non_finite_at=${first.frame}` : '');
+            });
+        });
+    }
+
+    private segmentsJson(segments: RenderStats[]): Json {
+        return segments.map((segment) => ({
+            start: segment.windowStart,
+            frames: segment.windowLen,
+            non_finite_frames: segment.nonFiniteFrames,
+            channels: (this.channelsJson(segment) as { [k: string]: Json }[]).map((c, ch) => ({
+                ...c,
+                first_non_finite: segment.channels[ch].firstNonFinite?.frame ?? null,
+            })),
+        }));
+    }
+
     private fmtCache: NumberFormat | null = null;
     private fmt0(): NumberFormat {
         if (!this.fmtCache) this.fmtCache = this.format();
@@ -591,6 +615,14 @@ class Cli {
         }
         if (sweeping && a.format === 'ir') throw new Error(`${this.sweepFlag()} cannot be combined with --format ir`);
         if (a.describe !== null && a.format === 'ir') throw new Error('--describe cannot be combined with --format ir');
+        let segment: number | null = null;
+        if (a.segment !== null) {
+            if (!(a.segment > 0 && Number.isFinite(a.segment))) throw new Error('--segment takes a positive number of seconds');
+            // Rust's f64::round: half away from zero
+            const frames = Math.round(a.segment * a.sr);
+            if (frames < 1) throw new Error(`--segment ${displayF64(a.segment)}: shorter than a frame at ${a.sr} Hz`);
+            segment = frames;
+        }
 
         const sweepCsv = sweeping && a.format === 'csv';
         const rowsAlone = sweepCsv || a.format === 'ir';
@@ -645,7 +677,9 @@ class Cli {
             }
             const collected: number[][] = needSamples ? Array.from({ length: probe.outputs }, () => []) : [];
             const every = Math.max(a.every, 1);
+            const segmenter = segment !== null ? new Segmenter(segment, probe.outputs, probe.double) : null;
             const stats = probe.render(spec, (frame, samples) => {
+                segmenter?.push(frame, samples);
                 if (needSamples) for (let ch = 0; ch < samples.length; ch++) collected[ch].push(samples[ch]);
                 if (streaming && (frame - spec.skip) % every === 0) {
                     if (a.format === 'csv') {
@@ -658,6 +692,7 @@ class Cli {
                     }
                 }
             });
+            const segments = segmenter ? segmenter.finish() : [];
             const window = collected.map((c) => Float64Array.from(c));
             if (out !== null) this.io.writeBytes(a.out!, encodeAudio(out.format, window, out.wide, a.sr));
             const nonFinite = a.format !== 'ir' ? firstNonFinite(stats) : null;
@@ -722,6 +757,7 @@ class Cli {
                 const reduced = measures.reducedJson(m);
                 if (reduced) entry[reduced[0]] = reduced[1];
                 else entry['channels'] = this.channelsJson(stats);
+                if (segmenter) entry['segments'] = this.segmentsJson(segments);
                 const described = measures.describedJson(m);
                 if (described) entry['describe'] = described;
                 if (bargraphs.length) entry['bargraphs'] = Object.fromEntries(bargraphs.map(([p, v]) => [p, f64(v)]));
@@ -746,6 +782,7 @@ class Cli {
                 this.sayAll(sink, legend);
                 this.sayAll(sink, this.channelLines(stats));
                 if (reported) this.sayAll(sink, nonFiniteLines(reported, ''));
+                this.sayAll(sink, this.segmentLines(segments));
                 this.sayAll(sink, measures.lines(m, fmt));
                 for (const [p, v] of bargraphs) this.say(sink, `# bargraph ${p}=${fmt.sample(v)}`);
                 this.sayAll(sink, pointClamps.map(clampLine));
@@ -875,6 +912,10 @@ class Cli {
         ] as [string, number | null][]) {
             if (v !== null && !(v >= 0 && Number.isFinite(v))) throw new Error(`${flag} must be a non-negative number`);
         }
+        if (a.toleranceDb !== null && !Number.isFinite(a.toleranceDb)) throw new Error('--tolerance-db must be a number of decibels');
+        if (a.toleranceDb !== null && a.relTolerance !== null) {
+            throw new Error('--rel-tolerance and --tolerance-db both give the relative tolerance: give one');
+        }
         const beyond = a.compareOutputs.find((ch) => ch >= probe.outputs);
         if (beyond !== undefined) throw new Error(`--compare-outputs ${beyond}: the program has ${probe.outputs} output(s)`);
         const checks = parseChecks(a.checks, a.block);
@@ -919,6 +960,11 @@ class Cli {
     /** Renders the subject again for a check, or the second program. */
     renderForComparison(probe: Probe, spec: RenderSpec, sets: [string, number][], what: string): Samples {
         probe.reset();
+        return this.renderAsItIs(probe, spec, sets, what);
+    }
+
+    /** `renderForComparison` on the instance as it is, not reset first. */
+    renderAsItIs(probe: Probe, spec: RenderSpec, sets: [string, number][], what: string): Samples {
         for (const [p, v] of sets) probe.set(p, v);
         const [stats, samples] = probe.collect(spec);
         const nf = firstNonFinite(stats);
@@ -1510,6 +1556,8 @@ class Cli {
                 ['--out', a.out !== null],
                 ['--non-finite', a.nonFinite !== 'fail'],
                 ['--repeat', a.repeat !== null],
+                ['--segment', a.segment !== null],
+                ['--tolerance-db', a.toleranceDb !== null],
             ],
             (flag) => `${flag} cannot be combined with --svg, which draws the program and renders nothing`
         );
@@ -1619,7 +1667,7 @@ function irLine(frame: number, samples: ArrayLike<number>): string {
     return line;
 }
 
-/** Refuses `--non-finite report` and `--repeat` where they do not apply, and a `--repeat` of no pass. */
+/** Refuses `--non-finite report`, `--repeat` and `--segment` where they do not apply, and a `--repeat` of no pass. */
 function rejectReportAndRepeatConflicts(a: Args) {
     const otherModes: [string, boolean][] = [
         ['--nvoices', a.nvoices > 0],
@@ -1642,6 +1690,12 @@ function rejectReportAndRepeatConflicts(a: Args) {
         refuse(
             [['--sweep', a.sweeps.length > 0], ['--points', a.points !== null], ...otherModes],
             (flag) => `--repeat cannot be combined with ${flag}: it times the passes of one render`
+        );
+    }
+    if (a.segment !== null) {
+        refuse(
+            [['--sweep', a.sweeps.length > 0], ['--points', a.points !== null], ['--format ir', a.format === 'ir'], ...otherModes],
+            (flag) => `--segment cannot be combined with ${flag}: it measures one render`
         );
     }
 }
@@ -1673,6 +1727,7 @@ function rejectProtocolConflicts(a: Args) {
             ['--svg', a.svg !== null],
             ['--non-finite', a.nonFinite !== 'fail'],
             ['--repeat', a.repeat !== null],
+            ['--segment', a.segment !== null],
         ] as [string, boolean][]
     )
         .filter(([, g]) => g)
@@ -1680,9 +1735,14 @@ function rejectProtocolConflicts(a: Args) {
     if (offenders.length) throw new Error(`--protocol impulse-test fixes the rendering conditions; remove ${offenders.join(', ')}`);
 }
 
-type Check = { kind: 'block'; size: number } | { kind: 'reset' } | { kind: 'determinism' } | { kind: 'width' };
+type Check =
+    | { kind: 'block'; size: number }
+    | { kind: 'reset' }
+    | { kind: 'reinit'; rate: number }
+    | { kind: 'determinism' }
+    | { kind: 'width' };
 
-const checkName = (c: Check) => (c.kind === 'block' ? `block=${c.size}` : c.kind);
+const checkName = (c: Check) => (c.kind === 'block' ? `block=${c.size}` : c.kind === 'reinit' ? `reinit=${c.rate}` : c.kind);
 
 const DEFAULT_CHECK_BLOCKS = [1, 7, 512];
 
@@ -1700,6 +1760,14 @@ function parseChecks(specs: string[], ownBlock: number): Check[] {
             push({ kind: 'reset' });
             push({ kind: 'determinism' });
             push({ kind: 'width' });
+        } else if (spec.startsWith('reinit=')) {
+            for (const rate of spec.slice(7).split(',')) {
+                const t = rate.trim();
+                // Rust's `i32` parse: an optional sign, digits, at most 2^31 - 1
+                const sr = /^[+-]?\d+$/.test(t) ? Number(t) : NaN;
+                if (!(sr > 0 && sr <= 2147483647)) throw new Error(`\`--check ${spec}\`: \`${rate}\` is not a sample rate`);
+                push({ kind: 'reinit', rate: sr });
+            }
         } else if (spec.startsWith('block=')) {
             for (const size of spec.slice(6).split(',')) {
                 const t = size.trim();
@@ -1707,7 +1775,7 @@ function parseChecks(specs: string[], ownBlock: number): Check[] {
                 push({ kind: 'block', size: parseInt(t, 10) });
             }
         } else {
-            throw new Error(`unknown check \`${spec}\` (expected block[=N1,N2,...], reset, determinism, width or all)`);
+            throw new Error(`unknown check \`${spec}\` (expected block[=N1,N2,...], reset, reinit=SR0[,SR1,...], determinism, width or all)`);
         }
     }
     return checks;
@@ -1734,6 +1802,8 @@ interface Verdict {
 class Verification {
     private readonly tolerance: Tolerance;
     private readonly explicitTolerance: boolean;
+    /** `--tolerance-db`: the relative tolerance, as given in decibels. */
+    private readonly toleranceDb: number | null;
     private readonly outputs: number[] | null;
 
     constructor(
@@ -1745,8 +1815,12 @@ class Verification {
         private readonly reference: [string, Samples] | null
     ) {
         const a = cli.argsView;
-        this.tolerance = { abs: a.tolerance ?? 0, rel: a.relTolerance ?? 0 };
-        this.explicitTolerance = a.tolerance !== null || a.relTolerance !== null;
+        this.tolerance = {
+            abs: a.tolerance ?? 0,
+            rel: a.relTolerance ?? (a.toleranceDb !== null ? Math.pow(10, a.toleranceDb / 20) : 0),
+        };
+        this.explicitTolerance = a.tolerance !== null || a.relTolerance !== null || a.toleranceDb !== null;
+        this.toleranceDb = a.toleranceDb;
         this.outputs = a.compareOutputs.length ? a.compareOutputs : null;
     }
 
@@ -1781,9 +1855,14 @@ class Verification {
             } catch (e) {
                 throw new Error(`cannot compare with \`${name}\`: ${(e as Error).message}`);
             }
-            verdict.lines.push(`# compare: against ${name}, tolerance abs=${displayF64(this.tolerance.abs)} rel=${displayF64(this.tolerance.rel)}`);
-            verdict.lines.push(...comparisonLines('compare', comparison, true, fmt));
-            const json = comparisonJson(comparison) as { [k: string]: Json };
+            verdict.lines.push(
+                this.toleranceDb !== null
+                    ? `# compare: against ${name}, tolerance abs=${displayF64(this.tolerance.abs)} db=${displayF64(this.toleranceDb)}`
+                    : `# compare: against ${name}, tolerance abs=${displayF64(this.tolerance.abs)} rel=${displayF64(this.tolerance.rel)}`
+            );
+            const inDb = this.toleranceDb !== null;
+            verdict.lines.push(...comparisonLines('compare', comparison, true, inDb, fmt));
+            const json = comparisonJson(comparison, inDb) as { [k: string]: Json };
             json['reference'] = name;
             verdict.json['compare'] = json;
             if (!agrees(comparison)) failed(`the render differs from \`${name}\` beyond the tolerance`, comparison);
@@ -1799,6 +1878,16 @@ class Verification {
                 samples = this.cli.renderForComparison(fresh, { ...spec, block: check.size }, fixed, tag);
             } else if (check.kind === 'reset') {
                 samples = this.cli.renderForComparison(probe, spec, fixed, tag);
+            } else if (check.kind === 'reinit') {
+                // a first life at the first rate, under the same writes and
+                // schedule, whatever it gives; then `init` at the render's
+                // rate, and the writes again, as a host does
+                const again = Probe.instantiate(factory, check.rate, spec.block);
+                for (const [p, v] of fixed) again.set(p, v);
+                again.render(spec, () => {});
+                again.init(a.sr);
+                verdict.lines.push(`# ${tag}: ${spec.frames} frames at ${check.rate} Hz, then init(${a.sr}) on the same instance`);
+                samples = this.cli.renderAsItIs(again, spec, fixed, tag);
             } else if (check.kind === 'determinism') {
                 const second = await this.cli.recompile(a.double);
                 const same = bytesEqual(wasmBytes(factory), wasmBytes(second));
@@ -1822,8 +1911,9 @@ class Verification {
             } catch (e) {
                 throw new Error(`${tag}: ${(e as Error).message}`);
             }
-            verdict.lines.push(...comparisonLines(tag, comparison, gate, fmt));
-            const json = comparisonJson(comparison) as { [k: string]: Json };
+            const inDb = this.toleranceDb !== null;
+            verdict.lines.push(...comparisonLines(tag, comparison, gate, inDb, fmt));
+            const json = comparisonJson(comparison, inDb) as { [k: string]: Json };
             json['check'] = checkName(check);
             json['gate'] = gate;
             checksJson.push(json);
@@ -1838,7 +1928,19 @@ function wasmBytes(factory: Factory): Uint8Array | undefined {
     return factory.code;
 }
 
-function comparisonLines(tag: string, c: Comparison, gate: boolean, fmt: NumberFormat): string[] {
+/**
+ * `maxRel` in decibels, rounded to 0.01 dB (half away from zero): the three
+ * faustprobes compute a logarithm with three math libraries, which may part in
+ * the last bit, never in the second decimal. Minus infinity for identical
+ * renders, plus infinity against a silent reference.
+ */
+function maxDb(maxRel: number): number {
+    if (maxRel === 0) return -Infinity;
+    const db = 20 * Math.log10(maxRel) * 100;
+    return (Math.sign(db) * Math.round(Math.abs(db))) / 100;
+}
+
+function comparisonLines(tag: string, c: Comparison, gate: boolean, inDb: boolean, fmt: NumberFormat): string[] {
     return c.channels.map(([ch, d]) => {
         if (d.identical) return `# ${tag} out${ch}: identical`;
         const at = d.maxAbsAt === null ? 'a non-finite sample' : `frame ${d.maxAbsAt}`;
@@ -1848,14 +1950,16 @@ function comparisonLines(tag: string, c: Comparison, gate: boolean, fmt: NumberF
                 : d.firstBeyond
                   ? `first difference: frame ${d.firstBeyond.frame}`
                   : 'within tolerance';
-        return `# ${tag} out${ch}: max_abs=${fmt.computed(d.maxAbs)} at ${at}, max_rel=${fmt.computed(d.maxRel)}, ${verdict}`;
+        const db = inDb ? `, max_db=${fmt.computed(maxDb(d.maxRel))}` : '';
+        return `# ${tag} out${ch}: max_abs=${fmt.computed(d.maxAbs)} at ${at}, max_rel=${fmt.computed(d.maxRel)}${db}, ${verdict}`;
     });
 }
 
-function comparisonJson(c: Comparison): Json {
+function comparisonJson(c: Comparison, inDb: boolean): Json {
     return {
         agrees: agrees(c),
         channels: c.channels.map(([ch, d]) => ({
+            ...(inDb ? { max_db: f64(maxDb(d.maxRel)) } : {}),
             output: ch,
             identical: d.identical,
             max_abs: f64(d.maxAbs),

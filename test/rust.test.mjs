@@ -74,6 +74,28 @@ const CASES = [
     ['--repeat 0', ['--time', '--repeat', '0', d('osc.dsp')], { rel: 0, report: true }],
     ['--repeat refuses --sweep', ['--time', '--repeat', '3', '--sweep', 'gain=0.1,0.2', d('osc.dsp')], { rel: 0, report: true }],
     ['--repeat refuses --nvoices', ['--time', '--repeat', '3', '--nvoices', '2', d('synth.dsp')], { rel: 0, report: true }],
+    // step 4 of the audit: --check reinit, --tolerance-db, --segment
+    ['--check reinit', ['--double', '--quiet', '-n', '512', '--sr', '48000', '--check', 'reinit=44100,192000', d('osc.dsp')], { rel: 1e-12, abs: 1e-14, step4: true }],
+    ['--check reinit, single', ['--quiet', '-n', '512', '--sr', '48000', '--at', '200', 'freq=880', '--check', 'reinit=96000', d('osc.dsp')], { rel: 1e-6, abs: 1e-7, step4: true }],
+    ['--check reinit, JSON', ['--double', '-n', '64', '--format', 'json', '--check', 'reinit=48000', d('osc.dsp')], { rel: 1e-12, abs: 1e-14, step4: true }],
+    ['--check reinit=0', ['--check', 'reinit=0', d('osc.dsp')], { rel: 0, step4: true }],
+    ['--check reinit=x', ['--check', 'reinit=44100,x', d('osc.dsp')], { rel: 0, step4: true }],
+    ['--check unknown', ['--check', 'nothing', d('osc.dsp')], { rel: 0, step4: true }],
+    ['--tolerance-db within', ['--double', '--quiet', '-n', '64', '--compare', d('osc.dsp'), '--set-b', 'gain=0.5005', '--tolerance-db', '-60', d('osc.dsp')], { rel: 1e-12, abs: 1e-14, step4: true }],
+    ['--tolerance-db beyond', ['--double', '--quiet', '-n', '64', '--compare', d('osc.dsp'), '--set-b', 'gain=0.5006', '--tolerance-db=-60', d('osc.dsp')], { rel: 1e-12, abs: 1e-14, step4: true }],
+    ['--tolerance-db JSON', ['--double', '-n', '64', '--format', 'json', '--compare', d('osc.dsp'), '--set-b', 'gain=0.5006', '--tolerance-db', '-60', d('osc.dsp')], { rel: 1e-12, abs: 1e-14, step4: true }],
+    ['--tolerance-db identical', ['--double', '--quiet', '-n', '64', '--compare', d('osc.dsp'), '--tolerance-db', '-120', '--format', 'json', d('osc.dsp')], { rel: 0, step4: true }],
+    ['--tolerance-db with --rel-tolerance', ['--compare', d('osc.dsp'), '--tolerance-db', '-60', '--rel-tolerance', '1e-3', d('osc.dsp')], { rel: 0, step4: true }],
+    ['--segment', ['--double', '--quiet', '-n', '1000', '--sr', '1000', '--in', 'dc', '--segment', '0.3', d('meter.dsp')], { rel: 1e-12, abs: 1e-14, step4: true }],
+    ['--segment --skip, JSON', ['--double', '-n', '100', '--skip', '30', '--sr', '1000', '--format', 'json', '--segment', '0.032', d('osc.dsp')], { rel: 1e-9, abs: 1e-14, step4: true }],
+    ['--segment non-finite', ['--double', '--quiet', '-n', '64', '--sr', '1000', '--in', 'dc', '--at', '40', 'g=1', '--non-finite', 'report', '--segment', '0.016', d('nan_sqrt.dsp')], { rel: 1e-12, step4: true }],
+    ['--segment non-finite, JSON', ['--double', '-n', '64', '--sr', '1000', '--in', 'dc', '--at', '40', 'g=1', '--non-finite', 'report', '--format', 'json', '--segment', '0.016', d('nan_sqrt.dsp')], { rel: 1e-12, step4: true }],
+    ['--segment 0', ['--segment', '0', d('osc.dsp')], { rel: 0, step4: true }],
+    ['--segment shorter than a frame', ['--sr', '1000', '--segment', '0.0001', d('osc.dsp')], { rel: 0, step4: true }],
+    ['--segment refuses --sweep', ['--segment', '1', '--sweep', 'gain=0.1,0.2', d('osc.dsp')], { rel: 0, step4: true }],
+    ['--segment refuses --format ir', ['--segment', '1', '--format', 'ir', d('osc.dsp')], { rel: 0, step4: true }],
+    ['--segment refuses --nvoices', ['--segment', '1', '--nvoices', '2', d('synth.dsp')], { rel: 0, step4: true }],
+    ['--protocol impulse-test refuses --segment', ['--protocol', 'impulse-test', '--segment', '1', d('osc.dsp')], { rel: 0, step4: true }],
 ];
 
 /** Whether faust-rs's probe knows the BS.1770 descriptors (from 0.9.8's later builds). */
@@ -98,8 +120,14 @@ const MONO_GRID = RUST !== null && /in 1 block\b/.test(rust(['-n', '4', '--block
 /** Whether faust-rs's probe has the short batch of the audit: --non-finite, --repeat, JSON lists and provenance. */
 const KNOWS_REPORT = RUST !== null && rust(['--non-finite', 'report', '-n', '1', '--quiet', d('osc.dsp')]).status === 0;
 
+/** Whether faust-rs's probe has step 4 of the audit: --check reinit, --tolerance-db, --segment. */
+const KNOWS_STEP4 = RUST !== null && rust(['-n', '1', '--quiet', '--segment', '1', d('osc.dsp')]).status === 0;
+
 function skipOf(args, tolerance) {
     if (!RUST) return 'faust-rs faustprobe is not installed';
+    if (!KNOWS_STEP4 && tolerance.step4) {
+        return `${RUST} predates --check reinit, --tolerance-db and --segment: set FAUSTPROBE_RUST to a newer build`;
+    }
     if (!KNOWS_REPORT && tolerance.report) {
         return `${RUST} predates --non-finite, --repeat and the provenance: set FAUSTPROBE_RUST to a newer build`;
     }

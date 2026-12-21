@@ -61,6 +61,9 @@ faustprobe --double --sweep g=0,1 --non-finite report -n 4096 nan.dsp  # a NaN i
 faustprobe --list-params --format json filt.dsp             # the controls as a JSON document
 faustprobe --double --quiet --time --repeat 5 -n 44100 filt.dsp  # the fastest of 5 passes
 faustprobe -v --format json                                 # the provenance alone
+faustprobe --quiet -n 44100 --sr 48000 --check reinit=192000 filt.dsp  # init(48000) after a run at 192 kHz
+faustprobe --double --quiet --ref old.f64 --tolerance-db -60 filt.dsp  # within 1e-3 of the reference's peak
+faustprobe --quiet -n 441000 --segment 1 --non-finite report filt.dsp  # statistics of each second
 ```
 
 `faustprobe --help` lists every option. Exit status: 0, 1 on an error (the
@@ -142,9 +145,10 @@ Lower level, the pieces are exported one by one:
 | Sweeps | `--sweep` (cartesian), `--points FILE`, `--reduce rms\|peak\|energy\|dc\|f0\|sfdr\|thd`, `--f0` | ported |
 | Descriptors | `--describe` (loudness, attack, decay[:DB], sustain:A..B, centroid, width, lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak), `--describe-hop`, `--describe-fft`, `--lufs-weights` | ported |
 | Frequency response | `--freqresp N[:FMIN:FMAX]`, `--settle`, `--linearity-tolerance`, with the homogeneity / time-invariance / superposition checks | ported, with a second time-invariance check over long shifts (below) |
-| Verification | `--compare`, `--ref`, `--set-a`, `--set-b`, `--tolerance`, `--rel-tolerance`, `--compare-outputs`, `--check block[=N,..]\|reset\|width\|all` | ported |
+| Verification | `--compare`, `--ref`, `--set-a`, `--set-b`, `--tolerance`, `--rel-tolerance`, `--tolerance-db`, `--compare-outputs`, `--check block[=N,..]\|reset\|reinit=SR0[,..]\|width\|all` | ported (`reinit` calls the module's `init` on the instance) |
 | | `--check determinism` | partly: a second compilation (faustwasm's factory cache cleared) rendered by a fresh instance in the same process; faust-rs renders in an independent process |
 | Failures | `--fail-above`, the non-finite report with the controls written by then, `--non-finite fail\|report` | ported |
+| Segments | `--segment SECONDS`: the statistics of each segment of the window | ported |
 | Output | `--out FILE.npy\|.wav\|.f64\|.f32` | ported |
 | Polyphony | `--nvoices`, `--note`, `--chord`, `--effect`, `--voice-stop-level`, the program's own `effect` | ported: faustwasm's polyphonic DSP renders them (below) |
 | Programs | `--eval EXPR` (repeatable), `-I`, `--process-name` / `-pn` | ported |
@@ -161,14 +165,14 @@ Lower level, the pieces are exported one by one:
 
 ## Differences from faust-rs's probe
 
-Measured on faust-rs's own snapshot corpus (395 recorded runs, replayed with
+Measured on faust-rs's own snapshot corpus (426 recorded runs, replayed with
 `node tools/snapshots.mjs`, the `provenance` objects left out of both sides)
 and with `npm test`.
 
-- **208 runs identical** byte for byte, **90 identical but for the last digits**
+- **235 runs identical** byte for byte, **93 identical but for the last digits**
   (within faust-rs's own cross-platform tolerance, 1e-9 relative / 1e-12
   absolute).
-- The 97 others:
+- The 98 others:
   - 44 `--train` / `--fd-check` runs: not portable.
   - 16 programs that use the `upsampling` / `downsampling` primitives, which
     are faust-rs extensions libfaust 2.95.5 does not have.
@@ -177,7 +181,7 @@ and with `npm test`.
   - 7 compile errors: libfaust's text (`file:LINE : ERROR : undefined symbol : foo`)
     instead of faust-rs's diagnostics (`file:1:15: error [FRS-EVAL-0002] ...` with the
     source excerpt and notes).
-  - 13 runs in `--double` that print a control's value or step: faust-rs keeps
+  - 14 runs in `--double` that print a control's value or step: faust-rs keeps
     control zones in single precision even in a double program, faustwasm's
     `-double` makes them double, so a step of 0.01 lists as `0.01` instead of
     `0.009999999776482582`, and `--check width` measures slightly different gaps.
@@ -325,7 +329,8 @@ not portable. The first two are in faustwasm 0.24.0:
   - `test/unit.test.mjs`: number formats, BS.1770 on reference signals (997 Hz
     at 0 dBFS reads -3.01 LUFS; -20 dBFS stereo reads -20 LUFS; loudness range of
     two levels 10 dB apart), true peak, parsers, audio files, the passes of
-    `--repeat` (fastest, median, spread), `--non-finite` and `--repeat` read.
+    `--repeat` (fastest, median, spread), `--non-finite` and `--repeat` read,
+    the segments of `--segment`.
   - `test/freqresp.test.mjs`: the long shifts of the time-invariance check; a
     lowpass swept by a slow LFO caught at its peak (`test/dsp/slow_lfo.dsp`) is
     refused; a linear filter passes and reports them.
@@ -334,14 +339,16 @@ not portable. The first two are in faustwasm 0.24.0:
     the passes of `--time --repeat` (the reported time is the fastest; the
     samples are those of a render without it), the refusals of `--repeat` and
     `--non-finite`.
-  - `test/rust.test.mjs`: 55 commands run by both probes (oscillators, filters
+  - `test/rust.test.mjs`: 76 commands run by both probes (oscillators, filters
     with `--freqresp`, envelopes with `--describe`, LUFS, polyphonic notes and
     chords, `--eval`, `--non-finite report`, `--list-params --format json`,
-    errors), compared number by number, the `provenance` objects left out.
+    `--check reinit`, `--tolerance-db`, `--segment`, errors), compared number
+    by number, the `provenance` objects left out.
     faust-rs's probe is looked up as `FAUSTPROBE_RUST`, then
     `/usr/local/bin/faustprobe`, then `faustprobe` on the PATH. A build that
     predates the BS.1770 descriptors skips the LUFS cases, one that predates
-    `--non-finite`, `--repeat` and the provenance skips theirs.
+    `--non-finite`, `--repeat` and the provenance skips theirs, one that
+    predates `--check reinit`, `--tolerance-db` and `--segment` too.
 - `node tools/snapshots.mjs [FAUST_RS_DIR]` replays faust-rs's snapshot corpus
   and sorts the runs (`--show` writes the differing recordings, `--json` writes a
   report).

@@ -188,7 +188,7 @@ export class Probe {
 
     private constructor(
         readonly factory: Factory,
-        readonly sampleRate: number,
+        private rate: number,
         readonly block: number,
         instance: FaustMonoDspInstance
     ) {
@@ -200,7 +200,7 @@ export class Probe {
         this.outputs = json.outputs;
         const soundfiles = soundfileFixtures(soundfileItems(json.ui), this.double);
         // `init` at `sampleRate` is the constructor's, and soundfiles are loaded there
-        const dsp = new FaustMonoWebAudioDsp(instance, sampleRate, sampleSize, block, soundfiles);
+        const dsp = new FaustMonoWebAudioDsp(instance, rate, sampleSize, block, soundfiles);
         this.processor = new FaustOfflineProcessor(dsp, block);
         this.controls = ControlMap.fromUI(json.ui as FaustUIItemLike[], this.double);
     }
@@ -212,10 +212,25 @@ export class Probe {
         return new Probe(factory, sampleRate, block, instance);
     }
 
+    /** The rate the instance was last initialised at. */
+    get sampleRate(): number {
+        return this.rate;
+    }
+
     /** Clears the state and puts every control back to its initial value. */
     reset(): void {
         this.api.instanceResetUserInterface(0);
         this.api.instanceClear(0);
+    }
+
+    /**
+     * Initialises the instance again at `sampleRate`, as a host does when its
+     * rate changes: the program's `init`, which sets the constants of the
+     * rate, puts the controls back to their initial values and clears the state.
+     */
+    init(sampleRate: number): void {
+        this.api.init(0, sampleRate);
+        this.rate = sampleRate;
     }
 
     /** Writes a control by path or unique fragment, clamped to its range (NaN writes the initial value). */

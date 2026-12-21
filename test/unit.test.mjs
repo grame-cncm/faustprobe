@@ -7,7 +7,7 @@ import * as bs1770 from '../dist/bs1770.js';
 import { describe, parseDescriptors } from '../dist/describe.js';
 import { parseNote, parseAt, parsePoints } from '../dist/schedule.js';
 import { parseArgs } from '../dist/args.js';
-import { white, parseInput } from '../dist/render.js';
+import { white, parseInput, Segmenter, firstNonFinite } from '../dist/render.js';
 import { decodeAudio, encodeAudio } from '../dist/audio.js';
 import { fastestPass, passesSpread } from '../dist/timing.js';
 
@@ -134,4 +134,28 @@ test('--non-finite and --repeat are read as faust-rs reads them', () => {
     assert.equal(parseArgs(['--time', '--repeat', '5', ...file]).repeat, 5);
     assert.throws(() => parseArgs(['--repeat', '5', ...file]), /required arguments were not provided:\n  --time$/);
     assert.throws(() => parseArgs(['--time', '--repeat', 'x', ...file]), /invalid value 'x' for '--repeat'/);
+});
+
+test('--segment cuts the window and measures each part', () => {
+    // a window from frame 2, in segments of 3 frames: 2..5, 5..8, 8..9
+    const segmenter = new Segmenter(3, 2, true);
+    const frames = [[1, 0], [-2, 0], [0.5, 0], [0, NaN], [4, 0], [0, 1e-310], [3, 0]];
+    frames.forEach((samples, k) => segmenter.push(k + 2, samples));
+    const segments = segmenter.finish();
+    assert.deepEqual(
+        segments.map((s) => [s.windowStart, s.windowLen]),
+        [[2, 3], [5, 3], [8, 1]]
+    );
+    assert.equal(segments[0].channels[0].peak, 2);
+    assert.equal(segments[0].channels[0].peakAt, 3);
+    assert.equal(firstNonFinite(segments[0]), null);
+    // the NaN at frame 5 belongs to the second segment alone
+    const [ch, at] = firstNonFinite(segments[1]);
+    assert.deepEqual([ch, at.frame], [1, 5]);
+    assert.equal(segments[1].nonFiniteFrames, 1);
+    assert.equal(segments[1].channels[1].subnormalAt, 7);
+    assert.equal(firstNonFinite(segments[2]), null);
+    assert.equal(segments[2].channels[0].peak, 3);
+    // an empty window has no segment
+    assert.deepEqual(new Segmenter(4, 1, false).finish(), []);
 });

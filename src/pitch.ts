@@ -65,10 +65,27 @@ export interface PitchFrame {
     clarity: number;
 }
 
-const isFollowed = (hz: number) => hz >= LOWEST && hz <= HIGHEST;
+/** Whether a frame has a clear pitch around the one asked, no harmonic of it. */
+export const isNear = (frame: PitchFrame) => frame.clarity >= CLEAR && Math.abs(frame.cents) <= SPAN;
+
+/** Whether a pitch asked is followed. */
+export const isFollowed = (hz: number) => hz >= LOWEST && hz <= HIGHEST;
 
 /** `cents` as a ratio of frequencies. */
-const ratio = (cents: number) => Math.pow(2, cents / 1200);
+export const ratio = (cents: number) => Math.pow(2, cents / 1200);
+
+/** The samples between two windows. */
+export const hopSamples = (sr: number) => Math.max(Math.round(HOP_SECONDS * sr), 1);
+
+/** Whether the first `count` pitches `asked` stay within 50 cents of the first. */
+export function isSteady(asked: Float64Array, count = asked.length): boolean {
+    const steady = ratio(STEADY);
+    const first = asked[0];
+    for (let i = 0; i < count; i++) {
+        if (!(asked[i] / first <= steady && first / asked[i] <= steady)) return false;
+    }
+    return true;
+}
 
 /** What a window at the pitch `asked` compares; `reach` is the samples it reads, the longest lag included. */
 function shapeOf(asked: number, sr: number): { periods: number; width: number; reach: number } {
@@ -91,6 +108,30 @@ export function shortest(asked: ArrayLike<number>, sr: number): number | null {
         if (isFollowed(last)) most = Math.max(most ?? 0, shapeOf(last, sr).reach);
     }
     return most;
+}
+
+/**
+ * The seconds a window at the pitch `asked` lasts, and those between the two
+ * sounds it compares.
+ */
+export function spans(asked: number, sr: number): [number, number] {
+    const { periods, width } = shapeOf(asked, sr);
+    return [width / sr, periods / asked];
+}
+
+/**
+ * The pitch played in the middle of `signal`, Hz: that of the window there, or
+ * the one asked when it has no clear one around it.
+ */
+export function atTheMiddle(signal: Float64Array, asked: Float64Array, sr: number): number {
+    const half = Math.floor(signal.length / 2);
+    const { periods, width, reach } = shapeOf(asked[half], sr);
+    const start = Math.floor(Math.max(signal.length - reach, 0) / 2);
+    const frame = windowAt(signal.subarray(start), asked.subarray(start), sr, start);
+    if (frame === null || !isNear(frame)) return asked[half];
+    // what `windowAt` counts its cents from
+    const want = start + Math.floor((width + Math.trunc((periods * sr) / asked[start])) / 2);
+    return asked[want] * ratio(frame.cents);
 }
 
 /** The normalised difference of `x[..width]` and `x[lag..lag + width]`. */
@@ -128,7 +169,7 @@ function variance(x: Float64Array, n: number): number {
  * of its samples, Hz. The windows left out are not in the result.
  */
 export function track(signal: Float64Array, asked: Float64Array, sr: number): PitchFrame[] {
-    const hop = Math.max(Math.round(HOP_SECONDS * sr), 1);
+    const hop = hopSamples(sr);
     const frames: PitchFrame[] = [];
     for (let start = 0; start < signal.length; start += hop) {
         const frame = windowAt(signal.subarray(start), asked.subarray(start), sr, start);
@@ -144,10 +185,7 @@ function windowAt(x: Float64Array, asked: Float64Array, sr: number, start: numbe
     const { periods, width, reach } = shapeOf(first, sr);
     if (x.length < reach) return null;
     const compared = width + Math.trunc((periods * sr) / first);
-    const steady = ratio(STEADY);
-    for (let i = 0; i < compared; i++) {
-        if (!(asked[i] / first <= steady && first / asked[i] <= steady)) return null;
-    }
+    if (!isSteady(asked, compared)) return null;
     if (variance(x, width) < SILENT) return null;
     const want = asked[Math.floor(compared / 2)];
     const around = (periods * sr) / want;

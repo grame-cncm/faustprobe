@@ -46,7 +46,7 @@ export interface MeasureRequest {
     /** `--describe` list, e.g. `lufs,true-peak,attack`. */
     describe?: string;
     describeSettings?: Partial<DescribeSettings>;
-    /** `--describe-pitch`: the pitch `pitch` and `clarity` compare the render with, Hz. */
+    /** `--describe-pitch`: the pitch that `pitch`, `clarity`, `noise`, `noise-band` and `vibrato` compare the render with, Hz. */
     describePitch?: number;
     /** `--describe-every`: also follow the descriptors on consecutive stretches of so many seconds. */
     describeEvery?: number;

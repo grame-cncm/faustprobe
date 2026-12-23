@@ -54,16 +54,40 @@ const CASES = [
     ['--describe-every --nvoices', ['--double', '--nvoices', '2', '-n', '8820', '--quiet', '--note', '69@0..6000', '--describe', 'pitch,loudness', '--describe-pitch', '435', '--describe-every', '0.05', d('synth.dsp')], { rel: 1e-9, pitch: true }],
     ['--describe-every --nvoices --sweep, JSON', ['--double', '--nvoices', '2', '-n', '8820', '--format', 'json', '--note', '69@0', '--sweep', 'gain=0.25,0.5', '--describe', 'pitch', '--describe-pitch', '435', '--describe-every', '0.1', d('synth.dsp')], { rel: 1e-9, pitch: true }],
     ['pitch without --describe-pitch', ['--describe', 'loudness,pitch:0..0.1', d('note.dsp')], { rel: 0, pitch: true }],
-    ['--describe-pitch without pitch or clarity', ['--describe', 'loudness', '--describe-pitch', '440', d('note.dsp')], { rel: 0, pitch: true }],
+    ['--describe-pitch without a descriptor that reads it', ['--describe', 'loudness', '--describe-pitch', '440', d('note.dsp')], { rel: 0, more: true }],
     ['--describe-pitch, not a number', ['--describe', 'pitch', '--describe-pitch', '0x10', d('note.dsp')], { rel: 0, pitch: true }],
     ['--describe-pitch, a pitch out of what is followed', ['--describe', 'clarity', '--describe-pitch', 'inf', d('note.dsp')], { rel: 0, pitch: true }],
     ['--describe-pitch, a stretch too short for a pitch', ['--in', 'zero', '--at', '100', 'key=28', '--describe', 'pitch:0..0.05', '--describe-pitch', 'key', d('note.dsp')], { rel: 0, pitch: true }],
     ['--describe-pitch refuses a control with --nvoices', ['--nvoices', '2', '--describe', 'pitch', '--describe-pitch', 'freq', d('synth.dsp')], { rel: 0, pitch: true }],
-    ['--describe-every of what is not followed', ['--describe', 'attack,decay', '--describe-every', '0.1', d('note.dsp')], { rel: 0, pitch: true }],
+    ['--describe-every of what is not followed', ['--describe', 'attack,decay,t60', '--describe-every', '0.1', d('note.dsp')], { rel: 0, more: true }],
     ['--describe-every NaN', ['--describe', 'loudness', '--describe-every', 'nan', d('note.dsp')], { rel: 0, pitch: true }],
     ['--describe-every shorter than a sample', ['--describe', 'loudness', '--describe-every', '1e-6', d('note.dsp')], { rel: 0, pitch: true }],
     ['--describe-every longer than the window', ['--describe', 'loudness', '--describe-every', '0.5', d('note.dsp')], { rel: 0, pitch: true }],
     ['--describe-every, a stretch that holds none', ['--describe', 'centroid:0.11..0.19', '--describe-every', '0.1', d('note.dsp')], { rel: 0, pitch: true }],
+    ['bands, white noise', ['--double', '--in', 'white:1', '-n', '44100', '--quiet', '--describe', 'bands,band:50,band:16000:0.1..0.9', d('meter.dsp')], { rel: 1e-9, more: true }],
+    ['bands of a tone, single', ['--in', 'zero', '-n', '44100', '--quiet', '--describe', 'band:200,band:400', d('wobble.dsp')], { rel: 1e-6, abs: 1e-7, more: true }],
+    ['t60, of the sound and of its bands', ['--double', '-n', '44100', '--quiet', '--describe', 't60,t60:1000,t60:1000:0..0.9,t60:100,t60:8000', d('decay.dsp')], { rel: 1e-9, more: true }],
+    ['t60 of what does not fall', ['--double', '--in', 'white:1', '-n', '44100', '--quiet', '--describe', 't60,t60:500', d('meter.dsp')], { rel: 1e-9, more: true }],
+    ['click, a control written', ['--double', '--in', 'sine:440', '-n', '22050', '--quiet', '--at', '11000', 'gain=0.1', '--at', '18000', 'gain=0.4', '--describe', 'click,click-at,click-at:0..0.2', '--describe-every', '0.1', d('meter.dsp')], { rel: 1e-9, more: true }],
+    ['click of noise, 96 kHz', ['--double', '--sr', '96000', '--in', 'white:1', '-n', '48000', '--quiet', '--describe', 'click,click-at', d('meter.dsp')], { rel: 1e-9, abs: 1e-9, more: true }],
+    ['noise, white, over the sound and in bands', ['--double', '--in', 'white:1', '-n', '44100', '--quiet', '--describe', 'noise,noise:0.1..0.9,noise-bands', '--describe-pitch', '440', d('meter.dsp')], { rel: 1e-9, more: true }],
+    ['noise and modulations of silence', ['--double', '--in', 'zero', '-n', '44100', '--quiet', '--describe', 'noise,noise-band:1000,vibrato,vibrato-rate,tremolo,tremolo-rate,click,click-at,t60,band:100', '--describe-pitch', '440', d('meter.dsp')], { rel: 0, more: true }],
+    ['vibrato, tremolo and noise', ['--double', '--in', 'zero', '-n', '88200', '--quiet', '--describe', 'vibrato,vibrato-rate,tremolo,tremolo-rate,noise:0.5..1.5,noise-band:1000', '--describe-pitch', 'freq', d('wobble.dsp')], { rel: 1e-9, more: true }],
+    ['vibrato and tremolo, single, 48 kHz', ['--sr', '48000', '--in', 'zero', '-n', '48000', '--quiet', '--describe', 'vibrato,vibrato-rate,tremolo,tremolo-rate', '--describe-pitch', 'freq', d('wobble.dsp')], { rel: 1e-6, abs: 1e-7, more: true }],
+    ['vibrato and tremolo, --describe-every and --at', ['--double', '--in', 'zero', '-n', '88200', '--quiet', '--at', '44100', 'depth=50', '--at', '60000', 'freq=247', '--describe', 'vibrato,tremolo-rate,noise', '--describe-pitch', 'freq', '--describe-every', '0.5', d('wobble.dsp')], { rel: 1e-9, more: true }],
+    ['vibrato, --sweep', ['--double', '--in', 'zero', '-n', '66150', '--sweep', 'depth=0,40', '--sweep', 'rate=4,7.5', '--describe', 'vibrato-rate,band:200', '--describe-pitch', 'freq', d('wobble.dsp')], { rel: 1e-9, more: true }],
+    ['vibrato-rate, tremolo, t60 and click-at, JSON', ['--double', '--in', 'zero', '-n', '66150', '--format', 'json', '--describe', 'vibrato-rate,tremolo,t60:250,click-at', '--describe-pitch', '220', d('wobble.dsp')], { rel: 1e-9, more: true }],
+    ['noise --nvoices', ['--double', '--nvoices', '2', '--note', '69@0', '-n', '44100', '--quiet', '--describe', 'noise,band:400,noise-band:4000', '--describe-pitch', '440', d('synth.dsp')], { rel: 1e-9, more: true }],
+    ['a band that is none', ['--describe', 'band:1100', d('wobble.dsp')], { rel: 0, more: true }],
+    ['noise-band without its band', ['--describe', 'noise-band:0..1', d('wobble.dsp')], { rel: 0, more: true }],
+    ['a band given twice', ['--describe', 'bands,band:1e3', d('wobble.dsp')], { rel: 0, more: true }],
+    ['a band above half the sample rate', ['--sr', '32000', '--describe', 'band:16000', d('wobble.dsp')], { rel: 0, more: true }],
+    ['a window too short for a band', ['-n', '4096', '--describe', 'bands', d('wobble.dsp')], { rel: 0, more: true }],
+    ['a window too short for t60', ['-n', '4096', '--describe', 't60', d('wobble.dsp')], { rel: 0, more: true }],
+    ['a window too short for click', ['-n', '4096', '--describe', 'click', d('wobble.dsp')], { rel: 0, more: true }],
+    ['a window too short for vibrato', ['-n', '22050', '--describe', 'vibrato', '--describe-pitch', '440', d('wobble.dsp')], { rel: 0, more: true }],
+    ['a stretch too short for tremolo', ['-n', '44100', '--describe', 'tremolo:0..0.5', d('wobble.dsp')], { rel: 0, more: true }],
+    ['vibrato without --describe-pitch', ['-n', '44100', '--describe', 'vibrato', d('wobble.dsp')], { rel: 0, more: true }],
     ['tone LUFS sweep', ['--double', '--sr', '48000', '-n', '96000', '--sweep', 'level=-30,-20,-10', '--describe', 'lufs,true-peak', d('tone.dsp')], { rel: 1e-9 }],
     ['synth --nvoices --list-params', ['--nvoices', '4', '--list-params', d('synth.dsp')], { rel: 0 }],
     ['synth --nvoices notes and chord', ['--double', '--nvoices', '4', '-n', '13230', '--quiet', '--note', '60@0..4410', '--chord', '64,67:100@2205..8820', d('synth.dsp')], { rel: 1e-9 }],
@@ -136,6 +160,9 @@ const KNOWS_ROUGHNESS = RUST !== null && !/unknown descriptor/.test(rust(['-n', 
 /** Whether faust-rs's probe knows pitch, clarity, --describe-pitch and --describe-every (after 0.10.0). */
 const KNOWS_PITCH = RUST !== null && rust(['-n', '1', '--quiet', '--describe', 'sample-peak', '--describe-every', '1e-5', d('osc.dsp')]).status !== 2;
 
+/** Whether faust-rs's probe knows the bands, t60, click, noise, vibrato and tremolo (after 0.10.0). */
+const KNOWS_MORE = RUST !== null && !/unknown descriptor/.test(rust(['-n', '1', '--describe', 'click', d('osc.dsp')]).stderr);
+
 /**
  * Whether faust-rs's probe renders polyphony as faustwasm does (global
  * allocation date, fade-in, block grid kept): the same faust-rs commit
@@ -165,6 +192,9 @@ function skipOf(args, tolerance) {
     }
     if (!KNOWS_PITCH && tolerance.pitch) {
         return `${RUST} predates pitch, clarity, --describe-pitch and --describe-every: set FAUSTPROBE_RUST to a newer build`;
+    }
+    if (!KNOWS_MORE && tolerance.more) {
+        return `${RUST} predates band, t60, click, noise, vibrato and tremolo: set FAUSTPROBE_RUST to a newer build`;
     }
     if (!KNOWS_REPORT && tolerance.report) {
         return `${RUST} predates --non-finite, --repeat and the provenance: set FAUSTPROBE_RUST to a newer build`;

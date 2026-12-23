@@ -3,19 +3,24 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { debugF32, debugF64, displayF64, jsonF64, prettyJson, f64 } from '../dist/number.js';
+import * as bands from '../dist/bands.js';
 import * as bs1770 from '../dist/bs1770.js';
+import * as clicks from '../dist/clicks.js';
 import {
     checkDescriptors,
     checkEvery,
     checkPitch,
     DEFAULT_DESCRIBE_SETTINGS,
     describe,
+    descriptorName,
     extremes,
     follow,
     missing,
     parseDescriptors,
     stretches,
 } from '../dist/describe.js';
+import * as modulation from '../dist/modulation.js';
+import * as noises from '../dist/noise.js';
 import * as pitch from '../dist/pitch.js';
 import { DEFAULT_SPL, NOISE_BANDWIDTH } from '../dist/psychoacoustics.js';
 import { roughness } from '../dist/roughness.js';
@@ -201,13 +206,13 @@ test('--describe-spl is the level roughness and sharpness are heard at', () => {
 });
 
 /** A band-limited tone like a sawtooth, its frequency given at each second. */
-function tone(hz, seconds, sr = 48000) {
+function tone(hz, seconds, sr = 48000, harmonics = 20) {
     let phase = 0;
     return Float64Array.from({ length: Math.trunc(seconds * sr) }, (_, i) => {
         const f = hz(i / sr);
         phase = (phase + f / sr) % 1;
         let sum = 0;
-        for (let k = 1; k <= 20 && k * f < 0.45 * sr; k++) sum += Math.sin(2 * Math.PI * k * phase) / k;
+        for (let k = 1; k <= harmonics && k * f < 0.45 * sr; k++) sum += Math.sin(2 * Math.PI * k * phase) / k;
         return 0.2 * sum;
     });
 }
@@ -344,7 +349,7 @@ test('--describe-every: stretches are whole, extremes leave out what is no numbe
 test('what cannot be followed is refused', () => {
     const every = (text, seconds) => () => checkEvery(parseDescriptors(text), seconds, 32000, 32000);
     every('loudness,attack', 0.05)();
-    assert.throws(every('attack,decay,lufs,true-peak', 0.05), /none is asked/);
+    assert.throws(every('attack,decay,t60,lufs,true-peak', 0.05), /no other is asked/);
     for (const seconds of [0, -1, NaN, Infinity]) assert.throws(every('loudness', seconds), /must be a positive number of seconds/);
     assert.throws(every('loudness', 1e-6), /--describe-every 0\.000001 is shorter than one sample at 32000 Hz/);
     assert.throws(every('loudness', 1.5), /longer than the window of 1 s \(32000 frames\)/);
@@ -359,6 +364,297 @@ test('what cannot be followed is refused', () => {
         assert.throws(asked(...spans), /from 20 Hz to 5 kHz; none is/);
     }
     assert.throws(() => describe([new Float64Array(32000)], 32000, list), /needs the pitch asked at each of the 32000 frames/);
+});
+
+const power = (x) => x.reduce((sum, v) => sum + v * v, 0) / x.length;
+const dB = (energy) => 10 * Math.log10(energy);
+/** `seconds` at 48 kHz of what `f` gives at each second. */
+const made = (f, seconds = 1) => Float64Array.from({ length: Math.trunc(seconds * 48000) }, (_, i) => f(i / 48000));
+const wave = (hz, t) => 0.5 * Math.sin(2 * Math.PI * hz * t);
+
+test('bands: they touch, and are near their nominal names', () => {
+    assert.equal(bands.centre(1000), 1000);
+    assert.deepEqual([bands.USUAL.length, bands.USUAL[0], bands.USUAL[20]], [21, 100, 10000]);
+    bands.NOMINAL.forEach((hz, k) => {
+        within(bands.centre(hz) / hz, 1, 0.013, `${hz} Hz`);
+        if (k > 0) within(bands.edges(bands.NOMINAL[k - 1])[1] / bands.edges(hz)[0], 1, 1e-12, `under ${hz} Hz`);
+    });
+});
+
+test('band: a tone is in its own and in no other, at every rate', () => {
+    for (const sr of [44100, 48000, 96000]) {
+        for (const hz of [50, 100, 1000, 16000]) {
+            const x = sine(bands.centre(hz), 1, 1.5, sr);
+            const level = (band) => dB(bands.power(x, sr, band));
+            const place = bands.NOMINAL.indexOf(hz);
+            within(level(hz), -3.0103, 0.02, `${hz} Hz at ${sr}`);
+            assert.ok(level(bands.NOMINAL[place - 1]) < -25, `${hz} Hz at ${sr}, one below`);
+            assert.ok(level(bands.NOMINAL[place - 2]) < -60, `${hz} Hz at ${sr}, two below`);
+        }
+    }
+});
+
+test('band: they add up to the sound', () => {
+    // white noise: each band has the share of its width
+    const x = noise(480000);
+    for (const hz of [100, 1000, 10000]) {
+        const [low, high] = bands.edges(hz);
+        const expected = dB((power(x) * (high - low)) / 24000);
+        within(dB(bands.power(x, 48000, hz)), expected, 4 / Math.sqrt(high - low) + 0.05, `${hz} Hz`);
+    }
+    // a tone between two bands is shared by them
+    const y = sine(bands.edges(1000)[1], 1, 1, 48000);
+    within(dB(bands.power(y, 48000, 1000) + bands.power(y, 48000, 1250)), -3.0103, 0.1, 'the sum');
+});
+
+test('band: the filter of a decay keeps its band, its edge at -3 dB', () => {
+    const level = (hz) => dB(power(bands.filter(sine(hz, 1, 1, 48000), 48000, 1000).subarray(12000, 36000)));
+    within(level(1000), -3.0103, 0.001, 'the centre');
+    within(level(bands.edges(1000)[1]), -6.0206, 0.01, 'the edge');
+});
+
+test('t60: a decay is as long as it is made, and what still rings has none', () => {
+    const fall = (seconds, t) => Math.pow(10, (-3 * t) / seconds);
+    const decay = (seconds, length) => noise(Math.trunc(length * 48000)).map((v, i) => v * fall(seconds, i / 48000));
+    for (const seconds of [0.3, 1, 2]) {
+        within(bands.t60(decay(seconds, 1.5 * seconds), 48000, 480) / seconds, 1, 0.03, `${seconds} s`);
+    }
+    // two bands of one sound, each with its own time
+    const x = made((t) => wave(250, t) * fall(1.5, t) + wave(4000, t) * fall(0.4, t), 2);
+    for (const [hz, seconds] of [[250, 1.5], [4000, 0.4]]) {
+        within(bands.t60(bands.filter(x, 48000, hz), 48000, 480) / seconds, 1, 0.02, `${hz} Hz`);
+    }
+    for (const y of [decay(2, 1), sine(440, 1, 1, 48000), constant(0, 48000)]) {
+        assert.ok(Number.isNaN(bands.t60(y, 48000, 480)));
+    }
+});
+
+/** The largest ratio of a sound, dB, and where its click is. */
+function click(...channels) {
+    const ratios = clicks.track(channels, 48000);
+    return [clicks.largest(ratios), clicks.place(ratios)];
+}
+
+test('click: the largest of the samples to come', () => {
+    const x = Float64Array.of(3, 1, 2, 0, 5, 4);
+    assert.deepEqual([...clicks.slidingMax(x, 1)], [...x]);
+    assert.deepEqual([...clicks.slidingMax(x, 3)], [3, 2, 5, 5, 5, 4]);
+    assert.deepEqual([...clicks.slidingMax(x, 9)], [5, 5, 5, 5, 5, 4]);
+});
+
+test('click: a sound that repeats and a noise have none', () => {
+    for (const hz of [20.5, 110, 440, 5000]) {
+        for (const x of [made((t) => wave(hz, t)), made((t) => ((hz * t) % 1) - 0.5)]) {
+            const [level, place] = click(x);
+            assert.ok(level < 1 && place === null, `${hz} Hz: ${level}`);
+        }
+    }
+    for (let seed = 1n; seed < 6n; seed++) {
+        const [level, place] = click(Float64Array.from({ length: 48000 }, (_, i) => white(seed, 0, i)));
+        assert.ok(level >= 0 && level < 5 && place === null, `noise ${seed}: ${level}`);
+    }
+    assert.deepEqual(click(constant(0, 48000)), [-Infinity, null]);
+    // too quiet to be heard
+    assert.equal(click(made((t) => (t < 0.5 ? 0 : 0.9e-5)))[1], null);
+});
+
+test('click: a cut, a step and a corner are found where they are', () => {
+    for (const [name, x, least] of [
+        ['cut', made((t) => (t < 0.4004 ? wave(440, t) : 0)), 40],
+        ['corner', made((t) => wave(440, t) + Math.max(t - 0.4, 0) * 1000), 20],
+        ['step', made((t) => (t < 0.4 ? 0.1 : 0.2)), 79],
+    ]) {
+        const [level, place] = click(x);
+        assert.ok(level > least, `${name}: ${level}`);
+        assert.ok(place >= 19198 && place < 19222, `${name}: ${place}`);
+    }
+    // a jump where the sound is 0 is a corner only
+    assert.ok(click(made((t) => wave(440, t) * (t < 0.4 ? 0.3 : 1)))[0] > 10);
+    // the same in 10 ms is none
+    const [level, place] = click(made((t) => wave(440, t) * Math.min(Math.max((0.4 - t) / 0.01, 0), 1)));
+    assert.ok(level < 6 && place === null, `faded: ${level}`);
+});
+
+test('click: one output is enough, and close clicks hide one another', () => {
+    const quiet = made((t) => wave(440, t));
+    const clicked = quiet.slice();
+    clicked[20000] += 0.2;
+    const [level, place] = click(quiet, clicked);
+    assert.equal(place, 20000);
+    within(level, click(clicked)[0], 1e-9, 'one output');
+    // 0.2 twice over the bend of the sine
+    within(level, 20 * Math.log10(0.4 / (0.5 * Math.pow((2 * Math.PI * 440) / 48000, 2))), 0.1, 'its height');
+    clicked[21000] += 0.2;
+    assert.ok(click(clicked)[0] < 1);
+});
+
+test("click-at: seconds from the window's start, on a stretch and in time", () => {
+    const x = sine(440, 0.5, 1, 32000);
+    x[10000] += 0.1;
+    x[25000] += 0.3;
+    const got = describe([x], 32000, parseDescriptors('click,click-at,click-at:0.1..0.5'));
+    assert.ok(got[0] > 20, `${got[0]}`);
+    assert.deepEqual(got.slice(1), [25000 / 32000, 10000 / 32000]);
+    const list = parseDescriptors('click-at');
+    const every = follow([x], 32000, list, DEFAULT_DESCRIBE_SETTINGS, [], 0.25);
+    assert.deepEqual(every[0].values, [NaN, 10000 / 32000, NaN, 25000 / 32000]);
+});
+
+/** The noise of `x` against the whole, dB. */
+function share(x, hz) {
+    const got = noises.split(x, constant(hz, x.length), 48000, null);
+    return dB(got.noise / got.whole);
+}
+
+/** `x` with a white noise `below` dB under it. */
+function withNoise(x, below) {
+    const n = noise(x.length);
+    const gain = Math.sqrt(power(x) / power(n) / Math.pow(10, below / 10));
+    return x.map((v, i) => v + gain * n[i]);
+}
+
+test('noise: a tone has none, a noise no partials, a constant nothing to compare', () => {
+    for (const hz of [41.2, 196, 440, 1760, 4186]) {
+        for (const off of [0, 37, -80]) {
+            const level = share(tone(() => detuned(hz, off), 1), hz);
+            assert.ok(level < -75, `${hz} Hz, ${off} cents: ${level}`);
+        }
+        const level = share(noise(48000), hz);
+        assert.ok(level >= -0.5 && level <= 0, `noise against ${hz} Hz: ${level}`);
+    }
+    // an octave above is made of partials too
+    assert.ok(share(tone(() => 440, 1), 220) < -75);
+    assert.equal(noises.split(constant(0, 48000), constant(440, 48000), 48000, null).whole, 0);
+    assert.equal(noises.split(constant(0, 48000), constant(0, 48000), 48000, null), null);
+    for (const level of [0, 0.5]) {
+        const [value] = describe([constant(level, 48000)], 48000, parseDescriptors('noise'), undefined, constant(440, 48000));
+        assert.ok(Number.isNaN(value), `a constant ${level}: ${value}`);
+    }
+});
+
+test('noise: what is under a tone is measured, over the sound and in a band', () => {
+    for (const hz of [55, 440, 1760]) {
+        const x = tone(() => hz, 2);
+        for (const below of [10, 20, 40, 60]) {
+            // over the sum of the two
+            within(share(withNoise(x, below), hz), -dB(1 + Math.pow(10, below / 10)), 0.6, `${hz} Hz, ${below} dB`);
+        }
+    }
+    const x = tone(() => 440, 4);
+    const mixed = withNoise(x, 20);
+    const alone = mixed.map((v, i) => v - x[i]);
+    for (const hz of [400, 1000, 5000, 12500]) {
+        const got = noises.split(mixed, constant(440, x.length), 48000, hz);
+        within(dB(got.noise / bands.power(alone, 48000, hz)), 0, 0.6, `in the band ${hz}`);
+    }
+});
+
+test('noise: a change of the pitch asked is left out, or followed when it is small', () => {
+    const none = (x, asked) => {
+        const got = noises.split(x, asked, 48000, null);
+        assert.ok(got.noise / got.whole < 1e-7, `${got.noise} ${got.whole}`);
+    };
+    const hz = (t) => (t < 0.5 ? 220 : 330);
+    none(tone(hz, 1), made(hz));
+    // one small enough to be followed: the pitch is the one played there
+    const x = tone(() => detuned(220, 45), 1);
+    none(x, made((t) => detuned(220, t < 0.5 ? 0 : 45)));
+    // and a low pitch at the end hides no higher one after it
+    const asked = x.map((_, i) => (i < 30000 ? 25 : 220));
+    none(x.subarray(18000), asked.subarray(18000));
+});
+
+const swing = (rate, t) => Math.sin(2 * Math.PI * rate * t + 0.7);
+
+/** A tone of four harmonics whose cents and gain are given at each second. */
+function moving(hz, cents, gain, seconds) {
+    return tone((t) => detuned(hz, cents(t)), seconds, 48000, 4).map((v, i) => v * gain(i / 48000));
+}
+const vibrato = (x, hz) => modulation.vibrato(x, constant(hz, x.length), 48000);
+
+test('vibrato and tremolo: as deep and as fast as they are made', () => {
+    for (const hz of [55, 196, 440, 1760]) {
+        for (const [rate, depth] of [[1.3, 10], [5.5, 30], [8, 50], [15, 20]]) {
+            // a glide under it is not a vibrato
+            const got = vibrato(moving(hz, (t) => 8 * t + depth * swing(rate, t), () => 1, 2), hz);
+            within(got.rate, rate, 0.05, `vibrato of ${hz} Hz, rate`);
+            within(got.depth / depth, 1, 0.05, `vibrato of ${hz} Hz at ${rate} Hz, depth`);
+        }
+    }
+    for (const hz of [55, 95, 440]) {
+        for (const [rate, m] of [[1.3, 0.5], [5.5, 0.1], [12, 0.3], [19, 0.2]]) {
+            // under a decay of 10 dB/s
+            const x = moving(hz, () => 0, (t) => (1 + m * swing(rate, t)) * Math.pow(10, -0.5 * t), 2);
+            const got = modulation.tremolo(x, 48000);
+            within(got.rate, rate, 0.05, `tremolo of ${hz} Hz, rate`);
+            const depth = ((40 / Math.LN10) * (1 - Math.sqrt(1 - m * m))) / m;
+            within(got.depth / depth, 1, 0.05, `tremolo of ${hz} Hz at ${rate} Hz, depth`);
+        }
+    }
+});
+
+test('vibrato: a low note smooths a fast one away', () => {
+    const got = vibrato(moving(41.2, (t) => 20 * swing(8, t), () => 1, 2), 41.2);
+    within(got.rate, 8, 0.05, 'the rate');
+    within(got.depth, 20, 0.6, 'the depth');
+    // one cycle in a window: next to nothing is left, and it is not made up
+    const { depth, rate } = vibrato(moving(41.2, (t) => 20 * swing(19, t), () => 1, 2), 41.2);
+    assert.ok(depth >= 0 && depth < 1 && Number.isNaN(rate), `${depth} ${rate}`);
+});
+
+test('vibrato and tremolo: what is steady has no rate, what cannot be read no depth', () => {
+    const steady = moving(220, () => 12, () => 1, 1);
+    for (const [got, most] of [[vibrato(steady, 220), 0.1], [modulation.tremolo(steady, 48000), 0.05]]) {
+        assert.ok(!(got.depth > most) && Number.isNaN(got.rate), `${got.depth} ${got.rate}`);
+    }
+    // each without the other
+    assert.ok(!(vibrato(moving(220, () => 0, (t) => 1 + 0.5 * swing(6, t), 1), 220).depth > 1));
+    assert.ok(!(modulation.tremolo(moving(220, (t) => 40 * swing(6, t), () => 1, 1), 48000).depth > 0.1));
+    for (const x of [noise(48000), constant(0, 48000)]) assert.ok(Number.isNaN(vibrato(x, 220).depth));
+    assert.ok(Number.isNaN(modulation.tremolo(constant(0, 48000), 48000).depth));
+});
+
+test('vibrato and tremolo: the shortest stretch holds a fast one', () => {
+    const n = Math.max(modulation.shortestVibrato([220], 48000), modulation.shortest(48000));
+    const x = moving(220, (t) => 30 * swing(7, t), (t) => 1 + 0.2 * swing(9, t), 1).subarray(0, n);
+    const got = vibrato(x, 220);
+    within(got.rate, 7, 0.3, 'the vibrato');
+    within(got.depth / 30, 1, 0.1, 'its depth');
+    within(modulation.tremolo(x, 48000).rate, 9, 0.3, 'the tremolo');
+});
+
+test('--describe: the bands, clicks, noise and modulations are named, and what they need is checked', () => {
+    const names = (text) => parseDescriptors(text).map(descriptorName);
+    const list = [
+        'band:31.5', 'band:1000:0..1', 't60', 't60:0..1', 't60:500', 't60:500:0..1', 'click', 'click-at:0.1..0.2',
+        'noise', 'noise-band:12500', 'vibrato', 'vibrato-rate:0..1', 'tremolo', 'tremolo-rate',
+    ];
+    assert.deepEqual(names(list.join()), list);
+    for (const [short, first, last] of [
+        ['bands:0..1', 'band:100:0..1', 'band:10000:0..1'],
+        ['t60-bands', 't60:100', 't60:10000'],
+        ['noise-bands', 'noise-band:100', 'noise-band:10000'],
+    ]) {
+        const all = names(short);
+        assert.deepEqual([all.length, all[0], all[20]], [21, first, last]);
+    }
+    for (const text of ['band', 'band:0..1', 'band:1050', 'band:1000:', 't60:1000:2', 't60:inf', 'noise-band', 'noise:1000', 'bands:1000', 'bands,band:1000', 'click:0.1']) {
+        assert.throws(() => parseDescriptors(text), Error, text);
+    }
+    const check = (text, window, sr = 48000) => () => checkDescriptors(parseDescriptors(text), DEFAULT_DESCRIBE_SETTINGS, 1, window, sr);
+    assert.throws(check('noise-band:16000', 96000, 32000), /half the sample rate/);
+    assert.throws(check('band:100', 4096), /needs 16384/);
+    assert.throws(check('tremolo:0..0.5', 48000), /needs 24960/);
+    assert.throws(check('t60:0..0.05', 48000), /needs 4800/);
+    assert.throws(check('click', 4799), /a window of 4800/);
+    assert.throws(check('vibrato:0..2', 48000), /beyond the window/);
+    // half a second and one window of the pitch
+    const asks = (text, hz) => () => checkPitch(parseDescriptors(text), [{ from: 0, to: 24000, hz }], 24000, 48000);
+    asks('noise', 440)();
+    asks('noise-band:100', 440)();
+    for (const [text, hz] of [['vibrato', 440], ['noise', 20], ['noise-band:50', 440]]) {
+        assert.throws(asks(text, hz), /the lowest pitch asked needs/, text);
+    }
 });
 
 test('a frequency is read as Rust reads an f64', () => {

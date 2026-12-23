@@ -73,7 +73,8 @@ export function dominantFrequency(samples: ArrayLike<number>, sampleRate: number
     return (best * sampleRate) / n;
 }
 
-function blackmanHarris(n: number): Float64Array {
+/** The periodic four-term Blackman-Harris window, -92 dB. */
+export function blackmanHarris(n: number): Float64Array {
     const a = [0.35875, 0.48829, 0.14128, 0.01168];
     const w = new Float64Array(n);
     for (let i = 0; i < n; i++) {

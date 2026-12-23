@@ -733,13 +733,20 @@ Sweeps and measures:
       --describe <LIST>        loudness, attack, decay[:DB], sustain:A..B, centroid[:A..B],
                                width[:A..B], roughness[:A..B] (Daniel & Weber, asper),
                                sharpness[:A..B] (DIN 45692, acum), pitch[:A..B] (cents from
-                               the pitch asked), clarity[:A..B] (0 to 1), lufs,
+                               the pitch asked), clarity[:A..B] (0 to 1), band:HZ[:A..B]
+                               (third octave, dB), t60[:HZ][:A..B] (ISO 3382, s), bands,
+                               t60-bands and noise-bands[:A..B] (100 Hz to 10 kHz),
+                               click[:A..B] (dB), click-at[:A..B] (s), noise[:A..B] (beside
+                               the partials, dB), noise-band:HZ[:A..B], vibrato[:A..B]
+                               (cents), tremolo[:A..B] (dB), vibrato-rate[:A..B],
+                               tremolo-rate[:A..B] (Hz), lufs,
                                lufs-momentary, lufs-short, lra, sample-peak, true-peak
       --describe-hop <S>       Envelope frame, seconds [default: 0.01]
       --describe-fft <N>       Transform length of centroid [default: 2048]
       --describe-spl <DB>      Sound pressure level at which roughness and sharpness hear a
                                signal of RMS 1 [default: 94]
-      --describe-pitch <HZ|PATH>  Pitch asked, for pitch and clarity: a frequency, or the
+      --describe-pitch <HZ|PATH>  Pitch asked, for pitch, clarity, noise, noise-band,
+                               vibrato and vibrato-rate: a frequency, or the
                                control that asks for it (key, note, midi: a MIDI key;
                                midi:PATH or hz:PATH says otherwise)
       --describe-every <S>     Also follow --describe on consecutive stretches of S seconds,

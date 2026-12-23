@@ -3,21 +3,29 @@
  * `probe/describe.rs`: an energy envelope of the mid, its loudest frame,
  * attack, decay, sustain, the spectral centroid, the stereo width, the
  * roughness of Daniel & Weber (1997), the sharpness of DIN 45692, the pitch
- * played against the pitch asked and its clarity, and the BS.1770 loudness
- * descriptors.
+ * played against the pitch asked and its clarity, the level and the decay of
+ * third-octave bands (`bands.ts`), clicks (`clicks.ts`), the noise beside the
+ * partials (`noise.ts`), vibrato and tremolo (`modulation.ts`), and the BS.1770
+ * loudness descriptors.
  *
  * `follow` (`--describe-every`) gives the descriptors of a sound that changes,
  * on consecutive stretches of the window: each value is the descriptor's own
  * definition on the samples of that stretch alone. A descriptor that needs
  * more (200 ms for `roughness`, one transform for `centroid`, 400 ms for
  * `lufs-momentary`) is read over its shortest, centred on the stretch and moved
- * within the window, or within its own `A..B`, at the ends. Those that describe
- * a whole note or programme (`attack`, `decay`, `sustain`, `lufs`, `lra`) are
- * not followed, nor is `true-peak`, whose interpolation reads across stretches.
+ * within the window, or within its own `A..B`, at the ends. (A click alone is
+ * compared with what is around it, in the stretch or not.) Those that describe a
+ * whole note or programme (`attack`, `decay`, `t60`, `sustain`, `lufs`, `lra`)
+ * are not followed, nor is `true-peak`, whose interpolation reads across
+ * stretches.
  */
 
+import * as bands from './bands.js';
 import * as bs1770 from './bs1770.js';
-import { displayF64 } from './number.js';
+import * as clicks from './clicks.js';
+import * as modulation from './modulation.js';
+import * as noise from './noise.js';
+import { displayF64, fixedF64 } from './number.js';
 import * as pitch from './pitch.js';
 import { DEFAULT_SPL, FRAME_SECONDS, frameSamples } from './psychoacoustics.js';
 import { parseRustF64 } from './render.js';
@@ -47,17 +55,33 @@ export interface Range {
     to: number;
 }
 
+/** The descriptors whose only parameter is an optional stretch. */
+const STRETCHED = [
+    'centroid',
+    'width',
+    'roughness',
+    'sharpness',
+    'pitch',
+    'clarity',
+    'click',
+    'click-at',
+    'noise',
+    'vibrato',
+    'vibrato-rate',
+    'tremolo',
+    'tremolo-rate',
+] as const;
+
 export type Descriptor =
     | { kind: 'loudness' }
     | { kind: 'attack' }
     | { kind: 'decay'; db: number }
     | { kind: 'sustain'; range: Range }
-    | { kind: 'centroid'; range: Range | null }
-    | { kind: 'width'; range: Range | null }
-    | { kind: 'roughness'; range: Range | null }
-    | { kind: 'sharpness'; range: Range | null }
-    | { kind: 'pitch'; range: Range | null }
-    | { kind: 'clarity'; range: Range | null }
+    | { kind: (typeof STRETCHED)[number]; range: Range | null }
+    /** `hz` is the nominal frequency of a third-octave band. */
+    | { kind: 'band' | 'noise-band'; hz: number; range: Range | null }
+    /** Of the whole mid when `hz` is null. */
+    | { kind: 't60'; hz: number | null; range: Range | null }
     | { kind: 'lufs' }
     | { kind: 'lufs-momentary' }
     | { kind: 'lufs-short' }
@@ -67,23 +91,15 @@ export type Descriptor =
 
 const rangeText = (r: Range) => `${displayF64(r.from)}..${displayF64(r.to)}`;
 
-/** A descriptor's canonical name: `decay:30`, `sustain:0.8..1`. */
+/** A descriptor's canonical name: `decay:30`, `sustain:0.8..1`, `band:1000:0..1`. */
 export function descriptorName(d: Descriptor): string {
-    switch (d.kind) {
-        case 'decay':
-            return `decay:${displayF64(d.db)}`;
-        case 'sustain':
-            return `sustain:${rangeText(d.range)}`;
-        case 'centroid':
-        case 'width':
-        case 'roughness':
-        case 'sharpness':
-        case 'pitch':
-        case 'clarity':
-            return d.range ? `${d.kind}:${rangeText(d.range)}` : d.kind;
-        default:
-            return d.kind;
-    }
+    let name: string = d.kind;
+    if (d.kind === 'decay') name += `:${displayF64(d.db)}`;
+    const hz = bandOf(d);
+    if (hz !== null) name += `:${displayF64(hz)}`;
+    const range = rangeOf(d);
+    if (range !== null) name += `:${rangeText(range)}`;
+    return name;
 }
 
 export function isBs1770Loudness(d: Descriptor): boolean {
@@ -97,7 +113,33 @@ function isPsychoacoustic(d: Descriptor): boolean {
 
 /** Whether it compares the render with the pitch asked, which `--describe-pitch` gives. */
 export function needsPitch(d: Descriptor): boolean {
-    return d.kind === 'pitch' || d.kind === 'clarity';
+    return shortestPitched(d, [440], 48000) !== null;
+}
+
+/**
+ * The fewest samples it needs to compare the render with every pitch of
+ * `asked`; null when it reads no pitch, or none of these is followed.
+ */
+function shortestPitched(d: Descriptor, asked: ArrayLike<number>, sr: number): number | null {
+    switch (d.kind) {
+        case 'pitch':
+        case 'clarity':
+            return pitch.shortest(asked, sr);
+        case 'noise':
+            return noise.shortest(asked, null, sr);
+        case 'noise-band':
+            return noise.shortest(asked, d.hz, sr);
+        case 'vibrato':
+        case 'vibrato-rate':
+            return modulation.shortestVibrato(asked, sr);
+        default:
+            return null;
+    }
+}
+
+/** The third-octave band it reads, if it reads one. */
+function bandOf(d: Descriptor): number | null {
+    return 'hz' in d ? d.hz : null;
 }
 
 /** The stretch it is given, if it takes one and has it. */
@@ -119,19 +161,31 @@ function shortestOf(d: Descriptor, settings: DescribeSettings, asked: ArrayLike<
             return settings.fft;
         case 'width':
         case 'sample-peak':
+        case 'click':
+        case 'click-at':
             return 1;
         case 'roughness':
         case 'sharpness':
             return frameSamples(sr);
+        case 'band':
+            return bands.transform(d.hz, sr);
+        case 'tremolo':
+        case 'tremolo-rate':
+            return modulation.shortest(sr);
         case 'pitch':
         case 'clarity':
-            return pitch.shortest(asked, sr) ?? 1;
+        case 'noise':
+        case 'noise-band':
+        case 'vibrato':
+        case 'vibrato-rate':
+            return shortestPitched(d, asked, sr) ?? 1;
         case 'lufs-momentary':
             return bs1770.BLOCK_STEPS * bs1770.stepSamples(sr);
         case 'lufs-short':
             return bs1770.SHORT_TERM_STEPS * bs1770.stepSamples(sr);
         case 'attack':
         case 'decay':
+        case 't60':
         case 'sustain':
         case 'lufs':
         case 'lra':
@@ -141,9 +195,16 @@ function shortestOf(d: Descriptor, settings: DescribeSettings, asked: ArrayLike<
 }
 
 const ACCEPTED =
-    'loudness, attack, decay[:DB], sustain:A..B, centroid[:A..B], width[:A..B], roughness[:A..B], sharpness[:A..B], pitch[:A..B], clarity[:A..B], lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak';
+    'loudness, attack, decay[:DB], sustain:A..B, centroid[:A..B], width[:A..B], roughness[:A..B], sharpness[:A..B], pitch[:A..B], clarity[:A..B], band:HZ[:A..B], bands[:A..B], t60[:HZ][:A..B], t60-bands[:A..B], click[:A..B], click-at[:A..B], noise[:A..B], noise-band:HZ[:A..B], noise-bands[:A..B], vibrato[:A..B], vibrato-rate[:A..B], tremolo[:A..B], tremolo-rate[:A..B], lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak';
 
 const PLAIN = ['loudness', 'attack', 'lufs', 'lufs-momentary', 'lufs-short', 'lra', 'sample-peak', 'true-peak'];
+
+/** The names that stand for one descriptor per band from 100 Hz to 10 kHz. */
+const BANDED = new Map<string, 'band' | 't60' | 'noise-band'>([
+    ['bands', 'band'],
+    ['t60-bands', 't60'],
+    ['noise-bands', 'noise-band'],
+]);
 
 /** Parses the comma-separated list of `--describe`. */
 export function parseDescriptors(text: string): Descriptor[] {
@@ -151,23 +212,52 @@ export function parseDescriptors(text: string): Descriptor[] {
     for (const raw of text.split(',')) {
         const item = raw.trim();
         if (item === '') throw new Error(`empty descriptor in \`${text}\`; expected ${ACCEPTED}`);
-        const d = parseDescriptor(item);
-        if (list.some((other) => descriptorName(other) === descriptorName(d))) {
-            throw new Error(`\`${descriptorName(d)}\` is given twice in \`${text}\``);
+        const [name, parameter] = splitName(item);
+        const banded = BANDED.get(name);
+        let descriptors: Descriptor[];
+        if (banded) {
+            const range = parameter === null ? null : parseRange(item, parameter);
+            descriptors = bands.USUAL.map((hz) => ({ kind: banded, hz, range }));
+        } else descriptors = [parseDescriptor(item)];
+        for (const d of descriptors) {
+            if (list.some((other) => descriptorName(other) === descriptorName(d))) {
+                throw new Error(`\`${descriptorName(d)}\` is given twice in \`${text}\``);
+            }
+            list.push(d);
         }
-        list.push(d);
     }
     return list;
 }
 
-function parseDescriptor(item: string): Descriptor {
+/** The name of a descriptor and what follows its first colon. */
+function splitName(item: string): [string, string | null] {
     const colon = item.indexOf(':');
-    const name = colon < 0 ? item : item.slice(0, colon);
-    const parameter = colon < 0 ? null : item.slice(colon + 1);
+    return colon < 0 ? [item, null] : [item.slice(0, colon), item.slice(colon + 1)];
+}
+
+/** `HZ`, `A..B` or `HZ:A..B`, each optional. */
+function parseBand(item: string, parameter: string | null): { hz: number | null; range: Range | null } {
+    if (parameter === null) return { hz: null, range: null };
+    let [hz, stretch]: [string | null, string | null] = splitName(parameter);
+    if (stretch === null && parameter.includes('..')) [hz, stretch] = [null, parameter];
+    const range = stretch === null ? null : parseRange(item, stretch);
+    if (hz === null) return { hz: null, range };
+    const band = parseRustF64(hz.trim());
+    if (band === null || !bands.NOMINAL.includes(band)) {
+        const names = bands.NOMINAL.map(displayF64).join(', ');
+        throw new Error(`\`${hz}\` is not a third-octave band in \`${item}\`; they are ${names} (Hz)`);
+    }
+    return { hz: band, range };
+}
+
+function parseDescriptor(item: string): Descriptor {
+    const [name, parameter] = splitName(item);
     if (PLAIN.includes(name)) {
         if (parameter !== null) throw new Error(`\`${name}\` takes no parameter, got \`${item}\``);
         return { kind: name } as Descriptor;
     }
+    const stretched = STRETCHED.find((kind) => kind === name);
+    if (stretched) return { kind: stretched, range: parameter === null ? null : parseRange(item, parameter) };
     switch (name) {
         case 'decay': {
             if (parameter === null) return { kind: 'decay', db: 30 };
@@ -183,13 +273,18 @@ function parseDescriptor(item: string): Descriptor {
                 );
             }
             return { kind: 'sustain', range: parseRange(item, parameter) };
-        case 'centroid':
-        case 'width':
-        case 'roughness':
-        case 'sharpness':
-        case 'pitch':
-        case 'clarity':
-            return { kind: name, range: parameter === null ? null : parseRange(item, parameter) };
+        case 't60':
+            return { kind: name, ...parseBand(item, parameter) };
+        case 'band':
+        case 'noise-band': {
+            const { hz, range } = parseBand(item, parameter);
+            if (hz === null) {
+                throw new Error(
+                    `\`${name}\` needs the third-octave band it reads, in Hz: \`${name}:1000\`, or \`${name}s\` for those from 100 Hz to 10 kHz`
+                );
+            }
+            return { kind: name, hz, range };
+        }
     }
     throw new Error(`unknown descriptor \`${item}\`; expected ${ACCEPTED}`);
 }
@@ -220,6 +315,9 @@ function rangeSamples(r: Range, sr: number): [number, number] {
     return [secondsToSamples(r.from, sr), secondsToSamples(r.to, sr)];
 }
 
+/** The fewest envelope frames a decay is read over. */
+const T60_FRAMES = 10;
+
 function hopSamples(settings: DescribeSettings, sr: number): number {
     return secondsToSamples(settings.hopSeconds, sr);
 }
@@ -234,7 +332,7 @@ const isPowerOfTwo = (n: number) => n > 0 && (n & (n - 1)) === 0;
 /**
  * Checks the descriptors against a program of `outputs` outputs and a window
  * of `window` frames, before any render: throws the reason one cannot be
- * computed. What `pitch` and `clarity` need depends on the pitch asked:
+ * computed. What those that follow a pitch need depends on the pitch asked:
  * `checkPitch`.
  */
 export function checkDescriptors(
@@ -275,6 +373,12 @@ export function checkDescriptors(
         return [from, to];
     };
     for (const d of descriptors) {
+        const hz = bandOf(d);
+        if (hz !== null && bands.edges(hz)[1] > 0.5 * sr) {
+            throw new Error(
+                `\`${descriptorName(d)}\`: the band ends at ${fixedF64(bands.edges(hz)[1], 0)} Hz, above half the sample rate (${displayF64(sr)} Hz)`
+            );
+        }
         switch (d.kind) {
             case 'loudness':
             case 'attack':
@@ -319,8 +423,36 @@ export function checkDescriptors(
             }
             case 'pitch':
             case 'clarity':
+            case 'noise':
+            case 'noise-band':
+            case 'vibrato':
+            case 'vibrato-rate':
                 if (d.range) within(d, d.range);
                 break;
+            case 'band':
+            case 't60':
+            case 'tremolo':
+            case 'tremolo-rate': {
+                const [from, to] = d.range ? within(d, d.range) : [0, window];
+                const needed = d.kind === 't60' ? T60_FRAMES * hop : (shortestOf(d, settings, [], sr) ?? 1);
+                if (to - from < needed) {
+                    throw new Error(
+                        `\`${descriptorName(d)}\` covers ${to - from} samples; it needs ${needed} at ${displayF64(sr)} Hz`
+                    );
+                }
+                break;
+            }
+            case 'click':
+            case 'click-at': {
+                if (d.range) within(d, d.range);
+                const needed = clicks.shortest(sr);
+                if (window < needed) {
+                    throw new Error(
+                        `\`${descriptorName(d)}\` compares a jump with 50 ms on each side: it needs a window of ${needed} samples at ${displayF64(sr)} Hz; it has ${window}`
+                    );
+                }
+                break;
+            }
             default:
                 break;
         }
@@ -391,7 +523,8 @@ export function checkPitch(descriptors: Descriptor[], asked: AskedPitch[], windo
         const [from, to] = range ? rangeSamples(range, sr) : [0, window];
         // a pitch asked outside its stretch is none of its own
         const within = asked.filter((a) => Math.max(a.from, from) < Math.min(a.to, to));
-        const shortest = pitch.shortest(
+        const shortest = shortestPitched(
+            d,
             within.map((a) => a.hz),
             sr
         );
@@ -480,6 +613,8 @@ class Window {
     readonly mid: Float64Array;
     /** The K-weighted power of every output, when a loudness is asked. */
     private readonly power: Float64Array;
+    /** How each sample jumps against those around it, when a click is asked. */
+    private readonly jumps: Float64Array;
     /** The pitch asked at each frame, Hz, when one is. */
     readonly asked: Float64Array;
 
@@ -493,6 +628,9 @@ class Window {
         this.mid = midOf(channels);
         this.power = descriptors.some(isBs1770Loudness)
             ? bs1770.weightedPower(channels, sr, settings.weights ?? channels.map(() => 1))
+            : new Float64Array(0);
+        this.jumps = descriptors.some((d) => d.kind === 'click' || d.kind === 'click-at')
+            ? clicks.track(channels, sr)
             : new Float64Array(0);
         this.asked = asked instanceof Float64Array ? asked : Float64Array.from(asked);
         const compared = descriptors.find(needsPitch);
@@ -512,7 +650,8 @@ class Window {
         const mid = this.mid.subarray(from, to);
         const spl = settings.spl ?? DEFAULT_SPL;
         const step = bs1770.stepSamples(sr);
-        const track = () => pitch.track(mid, this.asked.subarray(from, to), sr);
+        const asked = this.asked.subarray(from, to);
+        const track = () => pitch.track(mid, asked, sr);
         switch (d.kind) {
             case 'loudness':
                 return db(loudest(envelopeOf(mid, hopSamples(settings, sr)))[1]);
@@ -526,6 +665,32 @@ class Window {
                 return pitch.pitch(track());
             case 'clarity':
                 return pitch.clarity(track());
+            case 'band':
+                return db(bands.power(mid, sr, d.hz));
+            case 't60':
+                return bands.t60(d.hz === null ? mid : bands.filter(mid, sr, d.hz), sr, hopSamples(settings, sr));
+            case 'click':
+                return clicks.largest(this.jumps.subarray(from, to));
+            case 'click-at': {
+                const place = clicks.place(this.jumps.subarray(from, to));
+                return place === null ? NaN : (from + place) / sr;
+            }
+            case 'noise': {
+                const n = noise.split(mid, asked, sr, null);
+                return n !== null && n.whole >= noise.SILENT ? db(n.noise / n.whole) : NaN;
+            }
+            case 'noise-band': {
+                const n = noise.split(mid, asked, sr, d.hz);
+                return n === null ? NaN : db(n.noise);
+            }
+            case 'vibrato':
+                return modulation.vibrato(mid, asked, sr).depth;
+            case 'vibrato-rate':
+                return modulation.vibrato(mid, asked, sr).rate;
+            case 'tremolo':
+                return modulation.tremolo(mid, sr).depth;
+            case 'tremolo-rate':
+                return modulation.tremolo(mid, sr).rate;
             case 'width':
                 return width(this.channels[0], this.channels[1], from, to);
             case 'lufs-momentary':
@@ -574,7 +739,8 @@ class Window {
 /**
  * The values of the descriptors, in their order, for the window's samples (one
  * array per output). `asked` is the pitch asked at each frame of the window,
- * Hz, which `pitch` and `clarity` need. Call `checkDescriptors` and
+ * Hz, for those that follow it (`pitch`, `clarity`, `noise`, `noise-band`,
+ * `vibrato`, `vibrato-rate`). Call `checkDescriptors` and
  * `checkPitch` first: this assumes what they verified.
  */
 export function describe(
@@ -658,7 +824,7 @@ export function checkEvery(descriptors: Descriptor[], every: number, window: num
     const followed = descriptors.filter(isFollowed);
     if (followed.length === 0) {
         throw new Error(
-            '--describe-every follows loudness, centroid, width, roughness, sharpness, pitch, clarity, lufs-momentary, lufs-short and sample-peak; none is asked'
+            '--describe-every follows every descriptor but attack, decay, t60, sustain, lufs, lra and true-peak; no other is asked'
         );
     }
     for (const d of followed) {
@@ -721,7 +887,24 @@ export function whyNoValue(d: Descriptor, value: number): [string, string] | nul
         case 'pitch':
             return ['NaN', 'no clear pitch within 120 cents of the one asked'];
         case 'clarity':
+        case 'noise':
+        case 'noise-band':
             return ['NaN', 'its stretch is silent, or asks no steady pitch'];
+        case 't60':
+            return ['NaN', 'it does not fall by 50 dB, or still rings when its stretch ends (or is silent)'];
+        case 'click-at':
+            return ['NaN', 'no jump is 6 dB above those around it: there is no click'];
+        case 'vibrato':
+            return [
+                'NaN',
+                'fewer than half of its windows have a clear pitch within 120 cents of the one asked, or nothing moves from 0.5 to 20 Hz',
+            ];
+        case 'vibrato-rate':
+            return ['NaN', 'there is no vibrato of 1 cent or more to time'];
+        case 'tremolo':
+            return ['NaN', 'its stretch is silent, or nothing moves from 0.5 to 20 Hz'];
+        case 'tremolo-rate':
+            return ['NaN', 'there is no tremolo of 0.1 dB or more to time'];
         case 'lra':
             return ['NaN', 'no 3 s block is above its gates (-70 LUFS, then -20 LU)'];
         default:

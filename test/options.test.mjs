@@ -88,6 +88,28 @@ test('--repeat and --non-finite are refused where they do not apply', async () =
     }
 });
 
+test('the descriptors of bands, clicks, noise and modulations are refused where they do not apply', async () => {
+    const cases = [
+        [['band:1100'], '`1100` is not a third-octave band in `band:1100`; they are 20, 25, 31.5, 40, '],
+        [['noise-band'], '`noise-band` needs the third-octave band it reads, in Hz: `noise-band:1000`, or `noise-bands` for those from 100 Hz to 10 kHz'],
+        [['click-at:0.1'], 'expected A..B (seconds) in `click-at:0.1`'],
+        [['bands,band:500'], '`band:500` is given twice in `bands,band:500`'],
+        [['band:16000', '--sr', '32000'], '`band:16000`: the band ends at 17783 Hz, above half the sample rate (32000 Hz)'],
+        [['bands', '-n', '4096'], '`band:100` covers 4096 samples; it needs 8192 at 44100 Hz'],
+        [['t60', '-n', '4096'], '`t60` covers 4096 samples; it needs 4410 at 44100 Hz'],
+        [['click', '-n', '4096'], '`click` compares a jump with 50 ms on each side: it needs a window of 4410 samples at 44100 Hz; it has 4096'],
+        [['vibrato', '-n', '44100'], '`vibrato` compares the render with the pitch asked: give it with --describe-pitch, in Hz or as the control that asks for it'],
+        [['vibrato', '-n', '22050', '--describe-pitch', '440'], '`vibrato` covers 22050 samples; the lowest pitch asked needs 23115'],
+        [['tremolo', '-n', '44100', '--describe-pitch', '440'], '--describe-pitch is the pitch `pitch`, `clarity`, `noise`, `noise-band`, `vibrato` and `vibrato-rate` compare the render with; none is asked'],
+        [['t60,attack', '-n', '44100', '--describe-every', '0.1'], '--describe-every follows every descriptor but attack, decay, t60, sustain, lufs, lra and true-peak; no other is asked'],
+    ];
+    for (const [args, message] of cases) {
+        const r = await ts(['--double', '--describe', ...args, d('wobble.dsp')]);
+        assert.equal(r.status, 1, `${args.join(' ')}: ${r.stderr}`);
+        assert.ok(r.stderr.startsWith(`faustprobe: ${message}`), `${args.join(' ')}: ${r.stderr}`);
+    }
+});
+
 test('measure() follows the descriptors in time and compares the pitch asked, as the command', async () => {
     const compiler = await createNodeCompiler();
     const code = fs.readFileSync(d('note.dsp'), 'utf8');
@@ -115,6 +137,6 @@ test('measure() follows the descriptors in time and compares the pitch asked, as
     // 300 cents away is no pitch near the one asked
     assert.equal(describeEvery.descriptors.pitch.missing, 2);
     await assert.rejects(measure(compiler, { ...request, describePitch: undefined }), /compares the render with the pitch asked/);
-    await assert.rejects(measure(compiler, { ...request, describe: 'loudness' }), /neither is asked/);
+    await assert.rejects(measure(compiler, { ...request, describe: 'loudness' }), /none is asked/);
     await assert.rejects(measure(compiler, { ...request, describeEvery: 1 }), /longer than the window/);
 });

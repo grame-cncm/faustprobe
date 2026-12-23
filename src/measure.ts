@@ -94,7 +94,7 @@ export function checkAsked(descriptors: Descriptor[], asked: boolean): void {
         );
     }
     if (!compared && asked) {
-        throw new Error('--describe-pitch is the pitch `pitch` and `clarity` compare the render with; neither is asked');
+        throw new Error('--describe-pitch is the pitch `pitch`, `clarity`, `noise`, `noise-band`, `vibrato` and `vibrato-rate` compare the render with; none is asked');
     }
 }
 

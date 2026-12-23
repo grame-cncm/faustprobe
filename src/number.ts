@@ -235,3 +235,9 @@ export function threeDigits(value: number): string {
     if (magnitude >= 10) return fixedF64(value, 1);
     return fixedF64(value, 2);
 }
+
+/** Rust's `f64::max`: the other one when one is `NaN`. */
+export function maxF64(a: number, b: number): number {
+    if (Number.isNaN(a)) return b;
+    return b > a ? b : a;
+}

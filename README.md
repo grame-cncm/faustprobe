@@ -134,10 +134,11 @@ Lower level, the pieces are exported one by one:
 | `Probe` | one instance: `set`, `reset`, `render(spec, onFrame)`, `collect`, `bargraphs()`, `controls` |
 | `PolyProbe` | N voices + effect, faustwasm's `FaustPolyWebAudioDsp` (`PolyProbe.create`, voices and effect compiled with `{ poly: true }`): `keyOn`, `keyOff`, `setAll`, `render` |
 | `runCli(argv, compiler, io)` | the command over any `CliIO` (stdout, stderr, file access) |
-| `describe`, `parseDescriptors` | loudness, attack, decay, sustain, centroid, width, roughness, sharpness, pitch, clarity, lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak; the last argument is the pitch asked at each frame, Hz, for pitch and clarity |
+| `describe`, `parseDescriptors` | loudness, attack, decay, sustain, centroid, width, roughness, sharpness, pitch, clarity, band, t60, click, click-at, noise, noise-band, vibrato, vibrato-rate, tremolo, tremolo-rate, lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak; the last argument is the pitch asked at each frame, Hz, for pitch, clarity, noise, noise-band, vibrato and vibrato-rate |
 | `follow`, `extremes`, `missing`, `stretches` | the descriptors on consecutive stretches of a window (`--describe-every`), the lowest and the highest value of one and where they are, its stretches without a value |
 | `roughness`, `sharpness` | `(signal, sr, spl)`: the roughness of Daniel & Weber (1997), asper, and the sharpness of DIN 45692, acum, of a signal whose RMS of 1 is heard at `spl` dB SPL (below) |
 | `pitch` | `track(signal, asked, sr)`: the pitch played every 5 ms against the pitch asked at each sample; `pitch(frames)`, the median in cents, and `clarity(frames)`, the mean (below) |
+| `bands`, `clicks`, `noise`, `modulation` | the measures of the next descriptors (below): `power(signal, sr, hz)` and `t60(signal, sr, hop)` of a third-octave band, `track(channels, sr)` of the jumps, `split(signal, asked, sr, band)` of the noise, `vibrato(signal, asked, sr)` and `tremolo(signal, sr)` |
 | `bs1770`, `spectrum`, `freqresp` | K-weighting, gating, true peak; FFT, f0, SFDR, THD; transfer function from an impulse response and the linearity checks |
 | `compare`, `decodeAudio`, `encodeAudio` | sample comparison with tolerances; .wav / .npy / .f64 / .f32 |
 | `Schedule`, `parseNote`, `parseChord`, `parseAt`, `parsePoints` | the scheduled events and sweeps |
@@ -150,7 +151,7 @@ Lower level, the pieces are exported one by one:
 | Controls | `--set`, `--clamp`, `--list-params` (a JSON document with `--format json`), `--at FRAME PATH=VALUE` (sample-accurate) | ported |
 | Bargraphs | `--bargraphs`, the `# bargraph` lines | ported (read after every block, as faust-rs) |
 | Sweeps | `--sweep` (cartesian), `--points FILE`, `--reduce rms\|peak\|energy\|dc\|f0\|sfdr\|thd`, `--f0` | ported |
-| Descriptors | `--describe` (loudness, attack, decay[:DB], sustain:A..B, centroid, width, roughness[:A..B], sharpness[:A..B], pitch[:A..B], clarity[:A..B], lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak), `--describe-hop`, `--describe-fft`, `--describe-spl`, `--describe-pitch`, `--describe-every`, `--lufs-weights` | ported |
+| Descriptors | `--describe` (loudness, attack, decay[:DB], sustain:A..B, centroid, width, roughness[:A..B], sharpness[:A..B], pitch[:A..B], clarity[:A..B], band:HZ[:A..B], bands[:A..B], t60[:HZ][:A..B], t60-bands[:A..B], click[:A..B], click-at[:A..B], noise[:A..B], noise-band:HZ[:A..B], noise-bands[:A..B], vibrato[:A..B], vibrato-rate[:A..B], tremolo[:A..B], tremolo-rate[:A..B], lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak), `--describe-hop`, `--describe-fft`, `--describe-spl`, `--describe-pitch`, `--describe-every`, `--lufs-weights` | ported |
 | Frequency response | `--freqresp N[:FMIN:FMAX]`, `--settle`, `--linearity-tolerance`, with the homogeneity / time-invariance / superposition checks | ported, with a second time-invariance check over long shifts (below) |
 | Verification | `--compare`, `--ref`, `--set-a`, `--set-b`, `--tolerance`, `--rel-tolerance`, `--tolerance-db`, `--compare-outputs`, `--check block[=N,..]\|reset\|reinit=SR0[,..]\|width\|all` | ported (`reinit` calls the module's `init` on the instance) |
 | | `--check determinism` | partly: a second compilation (faustwasm's factory cache cleared) rendered by a fresh instance in the same process; faust-rs renders in an independent process |
@@ -219,8 +220,9 @@ normalised square difference of McLeod & Wyvill (ICMC 2005):
 `--describe-every SECONDS` also gives the descriptors on the consecutive
 stretches of that length, then the lowest and the highest value of each and when.
 A stretch is read alone, or over the shortest that the descriptor needs, centred
-on it (one transform for `centroid`, 200 ms for `roughness` and `sharpness`).
-`attack`, `decay`, `sustain`, `lufs`, `lra` and `true-peak` are not followed.
+on it (one transform for `centroid`, `band` and `noise`, 200 ms for `roughness`
+and `sharpness`, half a second for `vibrato` and `tremolo`). `attack`, `decay`,
+`t60`, `sustain`, `lufs`, `lra` and `true-peak` are not followed.
 
 ```sh
 $ faustprobe --double -n 8820 --quiet --in zero --set cents=0 --at 4410 cents=-31 --describe pitch --describe-pitch key --describe-every 0.05 test/dsp/note.dsp
@@ -238,16 +240,46 @@ $ faustprobe --double -n 8820 --quiet --in zero --set cents=0 --at 4410 cents=-3
 A sweep's rows get `_min`, `_min_at`, `_max`, `_max_at` and `_missing` columns (the
 stretches without a value), JSON a `describe_every` object.
 
+## Bands, decays, clicks, noise, vibrato and tremolo
+
+- `band:HZ[:A..B]`, dB: the level of the mid in a third-octave band of IEC 61260,
+  named by its nominal frequency, 20 to 20000 Hz. A full-scale sine reads -3.01 in
+  its band.
+- `t60[:HZ][:A..B]`, s: how long the mid, or a band of it, takes to fall by 60 dB,
+  the T30 of ISO 3382. `NaN` when it does not fall by 50 dB before the end.
+- `click[:A..B]`, dB: the largest jump of an output against those from 2 to 50 ms
+  around it: about 0 for what repeats, tens of dB for a cut or a step.
+  `click-at[:A..B]`, s: when it is; `NaN` under 6 dB, where there is no click.
+- `noise[:A..B]`, dB: what the mid holds beside the harmonics of the pitch it
+  plays, against the whole: breath, hiss, aliasing. `noise-band:HZ[:A..B]`, dB: its
+  level in a band, to compare with `band:HZ`.
+- `vibrato[:A..B]`, cents, and `vibrato-rate[:A..B]`, Hz: the depth (half of what
+  it moves from end to end) and the rate of the regular modulation of the pitch,
+  from 0.5 to 20 Hz (less for a note under 59 Hz: 14 Hz at 41 Hz).
+  `tremolo[:A..B]`, dB, and `tremolo-rate[:A..B]`, Hz: those of the level.
+
+`bands`, `t60-bands` and `noise-bands` (each `[:A..B]`) stand for the 21 bands from
+100 Hz to 10 kHz. `noise`, `noise-band`, `vibrato` and `vibrato-rate` read the pitch
+asked, and need `--describe-pitch`.
+
+```sh
+$ faustprobe --double -n 88200 --in zero --sweep depth=10,40 --describe vibrato,vibrato-rate,tremolo,noise,band:200 --describe-pitch freq test/dsp/wobble.dsp
+depth,vibrato,vibrato-rate,tremolo,noise,band:200
+10,9.999441117184993,5.999963758526752,1.7545761512657347,-85.3238789449604,-18.59259250864903
+40,40.00799188345837,5.999995768840872,1.7545582956056718,-61.65301090503743,-18.673570345316133
+```
+
 ## Differences from faust-rs's probe
 
 A pitch near 0 cents is the logarithm of a ratio near 1: it moves by up to 5e-12
-cents with the last digits of the samples.
+cents with the last digits of the samples. So does the level of a band that holds
+nothing but rounding: by 4e-7 dB at -233 dB.
 
-Measured on faust-rs's own snapshot corpus (448 recorded runs, replayed with
+Measured on faust-rs's own snapshot corpus (470 recorded runs, replayed with
 `node tools/snapshots.mjs`, the `provenance` objects left out of both sides)
 and with `npm test`.
 
-- **252 runs identical** byte for byte, **98 identical but for the last digits**
+- **264 runs identical** byte for byte, **108 identical but for the last digits**
   (within faust-rs's own cross-platform tolerance, 1e-9 relative / 1e-12
   absolute).
 - The 98 others:
@@ -409,7 +441,8 @@ not portable. The first two are in faustwasm 0.24.0:
     two levels 10 dB apart), true peak, roughness (the reference tone, steady
     sines, the measurements of Fastl & Zwicker), sharpness (the 41 sounds of
     DIN 45692), pitch and clarity (detuned tones, an octave above, noise,
-    silence), the stretches and extremes of `--describe-every`, parsers, audio files, the passes of
+    silence), third-octave bands, decays, clicks, noise, vibrato and tremolo made to
+    be known, the stretches and extremes of `--describe-every`, parsers, audio files, the passes of
     `--repeat` (fastest, median, spread), `--non-finite` and `--repeat` read,
     the segments of `--segment`.
   - `test/freqresp.test.mjs`: the long shifts of the time-invariance check; a
@@ -418,12 +451,13 @@ not portable. The first two are in faustwasm 0.24.0:
   - `test/options.test.mjs`: what cannot be compared with faust-rs byte for
     byte: the `provenance` of every JSON document and of `-v --format json`,
     the passes of `--time --repeat` (the reported time is the fastest; the
-    samples are those of a render without it), the refusals of `--repeat` and
-    `--non-finite`; and `measure()` with `describePitch` and `describeEvery`,
+    samples are those of a render without it), the refusals of `--repeat`,
+    `--non-finite` and the descriptors of bands, clicks, noise and modulations;
+    and `measure()` with `describePitch` and `describeEvery`,
     against the command.
-  - `test/rust.test.mjs`: 105 commands run by both probes (oscillators, filters
-    with `--freqresp`, envelopes, roughness, sharpness and pitch with
-    `--describe`, `--describe-every`,
+  - `test/rust.test.mjs`: 129 commands run by both probes (oscillators, filters
+    with `--freqresp`, envelopes, roughness, sharpness, pitch, bands,
+    decays, clicks, noise, vibrato and tremolo with `--describe`, `--describe-every`,
     LUFS, polyphonic notes and chords, `--eval`, `--non-finite report`,
     `--list-params --format json`, `--check reinit`, `--tolerance-db`,
     `--segment`, errors), compared number by number, the `provenance` objects
@@ -433,8 +467,9 @@ not portable. The first two are in faustwasm 0.24.0:
     predates the BS.1770 descriptors skips the LUFS cases, one that predates
     `--non-finite`, `--repeat` and the provenance skips theirs, one that
     predates `--check reinit`, `--tolerance-db` and `--segment` too, and one that
-    predates `roughness`, `sharpness` and `--describe-spl`, or `pitch`, `clarity`,
-    `--describe-pitch` and `--describe-every`.
+    predates `roughness`, `sharpness` and `--describe-spl`, `pitch`, `clarity`,
+    `--describe-pitch` and `--describe-every`, or `band`, `t60`, `click`, `noise`,
+    `vibrato` and `tremolo`.
 - `node tools/snapshots.mjs [FAUST_RS_DIR]` replays faust-rs's snapshot corpus
   and sorts the runs (`--show` writes the differing recordings, `--json` writes a
   report).

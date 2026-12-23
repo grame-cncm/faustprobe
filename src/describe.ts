@@ -2,12 +2,23 @@
  * `--describe`: what a render sounds like, as numbers. A port of faust-rs's
  * `probe/describe.rs`: an energy envelope of the mid, its loudest frame,
  * attack, decay, sustain, the spectral centroid, the stereo width, the
- * roughness of Daniel & Weber (1997), the sharpness of DIN 45692, and the
- * BS.1770 loudness descriptors.
+ * roughness of Daniel & Weber (1997), the sharpness of DIN 45692, the pitch
+ * played against the pitch asked and its clarity, and the BS.1770 loudness
+ * descriptors.
+ *
+ * `follow` (`--describe-every`) gives the descriptors of a sound that changes,
+ * on consecutive stretches of the window: each value is the descriptor's own
+ * definition on the samples of that stretch alone. A descriptor that needs
+ * more (200 ms for `roughness`, one transform for `centroid`, 400 ms for
+ * `lufs-momentary`) is read over its shortest, centred on the stretch and moved
+ * within the window, or within its own `A..B`, at the ends. Those that describe
+ * a whole note or programme (`attack`, `decay`, `sustain`, `lufs`, `lra`) are
+ * not followed, nor is `true-peak`, whose interpolation reads across stretches.
  */
 
 import * as bs1770 from './bs1770.js';
 import { displayF64 } from './number.js';
+import * as pitch from './pitch.js';
 import { DEFAULT_SPL, FRAME_SECONDS, frameSamples } from './psychoacoustics.js';
 import { parseRustF64 } from './render.js';
 import { roughness } from './roughness.js';
@@ -45,6 +56,8 @@ export type Descriptor =
     | { kind: 'width'; range: Range | null }
     | { kind: 'roughness'; range: Range | null }
     | { kind: 'sharpness'; range: Range | null }
+    | { kind: 'pitch'; range: Range | null }
+    | { kind: 'clarity'; range: Range | null }
     | { kind: 'lufs' }
     | { kind: 'lufs-momentary' }
     | { kind: 'lufs-short' }
@@ -65,6 +78,8 @@ export function descriptorName(d: Descriptor): string {
         case 'width':
         case 'roughness':
         case 'sharpness':
+        case 'pitch':
+        case 'clarity':
             return d.range ? `${d.kind}:${rangeText(d.range)}` : d.kind;
         default:
             return d.kind;
@@ -80,8 +95,53 @@ function isPsychoacoustic(d: Descriptor): boolean {
     return d.kind === 'roughness' || d.kind === 'sharpness';
 }
 
+/** Whether it compares the render with the pitch asked, which `--describe-pitch` gives. */
+export function needsPitch(d: Descriptor): boolean {
+    return d.kind === 'pitch' || d.kind === 'clarity';
+}
+
+/** The stretch it is given, if it takes one and has it. */
+function rangeOf(d: Descriptor): Range | null {
+    return 'range' in d ? d.range : null;
+}
+
+/** Whether `follow` gives it in time. */
+export function isFollowed(d: Descriptor): boolean {
+    return shortestOf(d, DEFAULT_DESCRIBE_SETTINGS, [], 1) !== null;
+}
+
+/** The fewest samples it is read over; null for one that `follow` does not follow. */
+function shortestOf(d: Descriptor, settings: DescribeSettings, asked: ArrayLike<number>, sr: number): number | null {
+    switch (d.kind) {
+        case 'loudness':
+            return hopSamples(settings, sr);
+        case 'centroid':
+            return settings.fft;
+        case 'width':
+        case 'sample-peak':
+            return 1;
+        case 'roughness':
+        case 'sharpness':
+            return frameSamples(sr);
+        case 'pitch':
+        case 'clarity':
+            return pitch.shortest(asked, sr) ?? 1;
+        case 'lufs-momentary':
+            return bs1770.BLOCK_STEPS * bs1770.stepSamples(sr);
+        case 'lufs-short':
+            return bs1770.SHORT_TERM_STEPS * bs1770.stepSamples(sr);
+        case 'attack':
+        case 'decay':
+        case 'sustain':
+        case 'lufs':
+        case 'lra':
+        case 'true-peak':
+            return null;
+    }
+}
+
 const ACCEPTED =
-    'loudness, attack, decay[:DB], sustain:A..B, centroid[:A..B], width[:A..B], roughness[:A..B], sharpness[:A..B], lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak';
+    'loudness, attack, decay[:DB], sustain:A..B, centroid[:A..B], width[:A..B], roughness[:A..B], sharpness[:A..B], pitch[:A..B], clarity[:A..B], lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak';
 
 const PLAIN = ['loudness', 'attack', 'lufs', 'lufs-momentary', 'lufs-short', 'lra', 'sample-peak', 'true-peak'];
 
@@ -127,6 +187,8 @@ function parseDescriptor(item: string): Descriptor {
         case 'width':
         case 'roughness':
         case 'sharpness':
+        case 'pitch':
+        case 'clarity':
             return { kind: name, range: parameter === null ? null : parseRange(item, parameter) };
     }
     throw new Error(`unknown descriptor \`${item}\`; expected ${ACCEPTED}`);
@@ -172,7 +234,8 @@ const isPowerOfTwo = (n: number) => n > 0 && (n & (n - 1)) === 0;
 /**
  * Checks the descriptors against a program of `outputs` outputs and a window
  * of `window` frames, before any render: throws the reason one cannot be
- * computed.
+ * computed. What `pitch` and `clarity` need depends on the pitch asked:
+ * `checkPitch`.
  */
 export function checkDescriptors(
     descriptors: Descriptor[],
@@ -254,6 +317,10 @@ export function checkDescriptors(
                 }
                 break;
             }
+            case 'pitch':
+            case 'clarity':
+                if (d.range) within(d, d.range);
+                break;
             default:
                 break;
         }
@@ -301,6 +368,36 @@ function checkLoudness(descriptors: Descriptor[], settings: DescribeSettings, ou
                     sr
                 )} Hz); the window has ${window}`
             );
+        }
+    }
+}
+
+/** A pitch asked, Hz, for the frames `[from, to)` of the window. */
+export interface AskedPitch {
+    from: number;
+    to: number;
+    hz: number;
+}
+
+/**
+ * Checks the pitches `asked` over a run against the descriptors that follow
+ * them, before it renders: throws when none within a descriptor's stretch is
+ * from 20 Hz to 5 kHz, or the stretch is too short to compare one of them.
+ * Call `checkDescriptors` first.
+ */
+export function checkPitch(descriptors: Descriptor[], asked: AskedPitch[], window: number, sr: number): void {
+    for (const d of descriptors.filter(needsPitch)) {
+        const range = rangeOf(d);
+        const [from, to] = range ? rangeSamples(range, sr) : [0, window];
+        // a pitch asked outside its stretch is none of its own
+        const within = asked.filter((a) => Math.max(a.from, from) < Math.min(a.to, to));
+        const shortest = pitch.shortest(
+            within.map((a) => a.hz),
+            sr
+        );
+        if (shortest === null) throw new Error(`\`${descriptorName(d)}\` follows a pitch asked from 20 Hz to 5 kHz; none is`);
+        if (to - from < shortest) {
+            throw new Error(`\`${descriptorName(d)}\` covers ${to - from} samples; the lowest pitch asked needs ${shortest}`);
         }
     }
 }
@@ -365,79 +462,244 @@ function width(left: ArrayLike<number>, right: ArrayLike<number>, from: number, 
     return db(side) - db(mid);
 }
 
-/** The values of the descriptors, in their order, for the window's samples (one array per output). */
-export function describe(
-    channels: ArrayLike<number>[],
-    sr: number,
-    descriptors: Descriptor[],
-    settings: DescribeSettings = DEFAULT_DESCRIBE_SETTINGS
-): number[] {
-    const mid = midOf(channels);
-    const power = descriptors.some(isBs1770Loudness)
-        ? bs1770.weightedPower(channels, sr, settings.weights ?? channels.map(() => 1))
-        : new Float64Array(0);
-    const step = bs1770.stepSamples(sr);
-    const hop = hopSamples(settings, sr);
-    const envelope = envelopeOf(mid, hop);
-    let peakFrame = 0;
+/** The first largest frame of an envelope, and its energy. */
+function loudest(envelope: number[]): [number, number] {
+    let frame = 0;
     let peak = 0;
     envelope.forEach((e, k) => {
         if (e > peak) {
-            peakFrame = k;
+            frame = k;
             peak = e;
         }
     });
-    const seconds = (frames: number) => (frames * hop) / sr;
-    return descriptors.map((d) => {
+    return [frame, peak];
+}
+
+/** The window of a render, and what several descriptors read of it. */
+class Window {
+    readonly mid: Float64Array;
+    /** The K-weighted power of every output, when a loudness is asked. */
+    private readonly power: Float64Array;
+    /** The pitch asked at each frame, Hz, when one is. */
+    readonly asked: Float64Array;
+
+    constructor(
+        private readonly channels: ArrayLike<number>[],
+        private readonly sr: number,
+        descriptors: Descriptor[],
+        private readonly settings: DescribeSettings,
+        asked: ArrayLike<number>
+    ) {
+        this.mid = midOf(channels);
+        this.power = descriptors.some(isBs1770Loudness)
+            ? bs1770.weightedPower(channels, sr, settings.weights ?? channels.map(() => 1))
+            : new Float64Array(0);
+        this.asked = asked instanceof Float64Array ? asked : Float64Array.from(asked);
+        const compared = descriptors.find(needsPitch);
+        if (compared && this.asked.length !== this.mid.length) {
+            throw new Error(
+                `\`${descriptorName(compared)}\` needs the pitch asked at each of the ${this.mid.length} frames of the window, got ${this.asked.length}`
+            );
+        }
+    }
+
+    /**
+     * The descriptor on the samples `[from, to)` alone; null for one that
+     * describes the whole window (`whole`).
+     */
+    over(d: Descriptor, from: number, to: number): number | null {
+        const { sr, settings } = this;
+        const mid = this.mid.subarray(from, to);
+        const spl = settings.spl ?? DEFAULT_SPL;
+        const step = bs1770.stepSamples(sr);
+        const track = () => pitch.track(mid, this.asked.subarray(from, to), sr);
         switch (d.kind) {
             case 'loudness':
-                return db(peak);
-            case 'attack': {
-                if (!(peak > 0)) return NaN;
-                const frame = envelope.findIndex((e) => e >= 0.81 * peak);
-                return frame < 0 ? NaN : seconds(frame);
-            }
+                return db(loudest(envelopeOf(mid, hopSamples(settings, sr)))[1]);
+            case 'centroid':
+                return centroid(mid, sr, settings.fft);
+            case 'roughness':
+                return roughness(mid, sr, spl);
+            case 'sharpness':
+                return sharpness(mid, sr, spl);
+            case 'pitch':
+                return pitch.pitch(track());
+            case 'clarity':
+                return pitch.clarity(track());
+            case 'width':
+                return width(this.channels[0], this.channels[1], from, to);
+            case 'lufs-momentary':
+                return bs1770.maxSliding(this.power.subarray(from, to), bs1770.BLOCK_STEPS * step);
+            case 'lufs-short':
+                return bs1770.maxSliding(this.power.subarray(from, to), bs1770.SHORT_TERM_STEPS * step);
+            case 'sample-peak':
+                return bs1770.samplePeak(this.channels, from, to);
+            default:
+                return null;
+        }
+    }
+
+    /** The descriptors of a whole note or programme. */
+    whole(d: Descriptor): number {
+        const { sr } = this;
+        if (d.kind === 'lufs') return bs1770.integrated(this.power, sr);
+        if (d.kind === 'lra') return bs1770.loudnessRange(this.power, sr);
+        if (d.kind === 'true-peak') return bs1770.truePeak(this.channels, sr);
+        const hop = hopSamples(this.settings, sr);
+        const envelope = envelopeOf(this.mid, hop);
+        // the envelope's times and levels are against its loudest frame
+        const [peakFrame, peak] = loudest(envelope);
+        if (!(peak > 0)) return NaN;
+        const seconds = (frames: number) => (frames < 0 ? NaN : (frames * hop) / sr);
+        switch (d.kind) {
+            case 'attack':
+                return seconds(envelope.findIndex((e) => e >= 0.81 * peak));
             case 'decay': {
-                if (!(peak > 0)) return NaN;
                 const floor = peak * Math.pow(10, -d.db / 10);
-                const frame = envelope.slice(peakFrame).findIndex((e) => e <= floor);
-                return frame < 0 ? NaN : seconds(frame);
+                return seconds(envelope.slice(peakFrame).findIndex((e) => e <= floor));
             }
             case 'sustain': {
                 const [from, to] = rangeSamples(d.range, sr);
                 const [a, b] = framesWithin(from, to, hop);
                 let sum = 0;
                 for (let k = a; k < b; k++) sum += envelope[k];
-                const mean = sum / (b - a);
-                return peak > 0 ? db(mean) - db(peak) : NaN;
+                return db(sum / (b - a)) - db(peak);
             }
-            case 'centroid': {
-                const [from, to] = d.range ? rangeSamples(d.range, sr) : [0, mid.length];
-                return centroid(mid.subarray(from, to), sr, settings.fft);
-            }
-            case 'width': {
-                const [from, to] = d.range ? rangeSamples(d.range, sr) : [0, mid.length];
-                return width(channels[0], channels[1], from, to);
-            }
-            case 'roughness':
-            case 'sharpness': {
-                const [from, to] = d.range ? rangeSamples(d.range, sr) : [0, mid.length];
-                const model = d.kind === 'roughness' ? roughness : sharpness;
-                return model(mid.subarray(from, to), sr, settings.spl ?? DEFAULT_SPL);
-            }
-            case 'lufs':
-                return bs1770.integrated(power, sr);
-            case 'lufs-momentary':
-                return bs1770.maxSliding(power, bs1770.BLOCK_STEPS * step);
-            case 'lufs-short':
-                return bs1770.maxSliding(power, bs1770.SHORT_TERM_STEPS * step);
-            case 'lra':
-                return bs1770.loudnessRange(power, sr);
-            case 'sample-peak':
-                return bs1770.samplePeak(channels);
-            case 'true-peak':
-                return bs1770.truePeak(channels, sr);
+            default: // every other one is read by `over`
+                return NaN;
         }
+    }
+}
+
+/**
+ * The values of the descriptors, in their order, for the window's samples (one
+ * array per output). `asked` is the pitch asked at each frame of the window,
+ * Hz, which `pitch` and `clarity` need. Call `checkDescriptors` and
+ * `checkPitch` first: this assumes what they verified.
+ */
+export function describe(
+    channels: ArrayLike<number>[],
+    sr: number,
+    descriptors: Descriptor[],
+    settings: DescribeSettings = DEFAULT_DESCRIBE_SETTINGS,
+    asked: ArrayLike<number> = []
+): number[] {
+    const window = new Window(channels, sr, descriptors, settings, asked);
+    return descriptors.map((d) => {
+        const range = rangeOf(d);
+        const [from, to] = range ? rangeSamples(range, sr) : [0, window.mid.length];
+        return window.over(d, from, to) ?? window.whole(d);
+    });
+}
+
+/** A descriptor on the consecutive stretches of `--describe-every`. */
+export interface Followed {
+    descriptor: Descriptor;
+    /** Its value on each stretch (`NaN` when it has none there); null outside the `A..B` it is given. */
+    values: (number | null)[];
+}
+
+/**
+ * The smallest and the largest value of a followed descriptor, each as
+ * `[stretch, value]` with the first stretch that has it, within 1e-6: what a
+ * constant sound differs by is rounding, and says nothing of when. Null when
+ * no value is a number.
+ */
+export function extremes(followed: Followed): [[number, number], [number, number]] | null {
+    const numbers = followed.values.flatMap((v, k) => (v === null || Number.isNaN(v) ? [] : [[k, v] as [number, number]]));
+    if (numbers.length === 0) return null;
+    const first = (extreme: number): [number, number] => [
+        numbers.find(([, v]) => v === extreme || Math.abs(v - extreme) <= 1e-6)![0],
+        extreme,
+    ];
+    const least = numbers.reduce((m, [, v]) => Math.min(m, v), Infinity);
+    const most = numbers.reduce((m, [, v]) => Math.max(m, v), -Infinity);
+    return [first(least), first(most)];
+}
+
+/** On how many of its stretches a followed descriptor has no value. */
+export function missing(followed: Followed): number {
+    return followed.values.filter((v) => v !== null && Number.isNaN(v)).length;
+}
+
+/** The samples of the stretch `k` of `every` seconds. */
+function stretch(k: number, every: number, sr: number): [number, number] {
+    return [secondsToSamples(k * every, sr), secondsToSamples((k + 1) * every, sr)];
+}
+
+/** How many whole stretches of `every` seconds `window` samples hold. */
+export function stretches(window: number, every: number, sr: number): number {
+    let count = Math.trunc(window / (every * sr)) + 1;
+    while (count > 0 && stretch(count - 1, every, sr)[1] > window) count--;
+    return count;
+}
+
+/** Whether the samples `inner` lie within `outer`. */
+const holds = (outer: [number, number], inner: [number, number]) => outer[0] <= inner[0] && inner[1] <= outer[1];
+
+/**
+ * Checks that the descriptors can be followed every `every` seconds over a
+ * window of `window` samples, before it renders: throws on a duration that is
+ * not positive, is shorter than a sample or longer than the window, on no
+ * descriptor that can be followed, or on one whose own `A..B` holds no whole
+ * stretch. Call `checkDescriptors` first.
+ */
+export function checkEvery(descriptors: Descriptor[], every: number, window: number, sr: number): void {
+    if (!(Number.isFinite(every) && every > 0)) throw new Error('--describe-every must be a positive number of seconds');
+    if (every * sr < 1) {
+        throw new Error(`--describe-every ${displayF64(every)} is shorter than one sample at ${displayF64(sr)} Hz`);
+    }
+    const count = stretches(window, every, sr);
+    if (count === 0) {
+        throw new Error(
+            `--describe-every ${displayF64(every)} is longer than the window of ${displayF64(window / sr)} s (${window} frames)`
+        );
+    }
+    const followed = descriptors.filter(isFollowed);
+    if (followed.length === 0) {
+        throw new Error(
+            '--describe-every follows loudness, centroid, width, roughness, sharpness, pitch, clarity, lufs-momentary, lufs-short and sample-peak; none is asked'
+        );
+    }
+    for (const d of followed) {
+        const range = rangeOf(d);
+        if (!range) continue;
+        const bounds = rangeSamples(range, sr);
+        let held = false;
+        for (let k = 0; k < count && !held; k++) held = holds(bounds, stretch(k, every, sr));
+        if (!held) throw new Error(`\`${descriptorName(d)}\` holds no whole stretch of --describe-every ${displayF64(every)}`);
+    }
+}
+
+/**
+ * Those of the descriptors that can be followed, on each stretch of `every`
+ * seconds of the window; the other arguments are those of `describe`. Call
+ * `checkEvery` first.
+ */
+export function follow(
+    channels: ArrayLike<number>[],
+    sr: number,
+    descriptors: Descriptor[],
+    settings: DescribeSettings,
+    asked: ArrayLike<number>,
+    every: number
+): Followed[] {
+    const window = new Window(channels, sr, descriptors, settings, asked);
+    const count = stretches(window.mid.length, every, sr);
+    return descriptors.flatMap((descriptor) => {
+        const range = rangeOf(descriptor);
+        const bounds: [number, number] = range ? rangeSamples(range, sr) : [0, window.mid.length];
+        const shortest = shortestOf(descriptor, settings, window.asked.subarray(...bounds), sr);
+        if (shortest === null) return [];
+        const values = Array.from({ length: count }, (_, k) => {
+            const [from, to] = stretch(k, every, sr);
+            if (!holds(bounds, [from, to])) return null;
+            const length = Math.max(shortest, to - from);
+            const before = Math.floor((length - (to - from)) / 2);
+            const start = Math.max(Math.min(Math.max(from - before, 0), Math.max(bounds[1] - length, 0)), bounds[0]);
+            return window.over(descriptor, start, Math.min(start + length, bounds[1]));
+        });
+        return [{ descriptor, values }];
     });
 }
 
@@ -456,6 +718,10 @@ export function whyNoValue(d: Descriptor, value: number): [string, string] | nul
             return ['NaN', 'nothing in its stretch is above the threshold of hearing (see --describe-spl)'];
         case 'sharpness':
             return ['NaN', 'its stretch has no loudness (see --describe-spl)'];
+        case 'pitch':
+            return ['NaN', 'no clear pitch within 120 cents of the one asked'];
+        case 'clarity':
+            return ['NaN', 'its stretch is silent, or asks no steady pitch'];
         case 'lra':
             return ['NaN', 'no 3 s block is above its gates (-70 LUFS, then -20 LU)'];
         default:

@@ -327,12 +327,15 @@ class Cli {
                 describeHop: a.describeHop ?? undefined,
                 describeFft: a.describeFft ?? undefined,
                 describeSpl: a.describeSpl,
+                describePitch: a.describePitch,
+                describeEvery: a.describeEvery,
                 lufsWeights: a.lufsWeights,
                 f0: a.f0,
             },
             outputs,
             Math.max(a.render - a.skip, 0),
-            a.sr
+            a.sr,
+            a.skip
         );
     }
 
@@ -586,6 +589,7 @@ class Cli {
         for (const [path, value] of fixed) this.checkValue(probe.controls, path, value, clampsFixed);
         for (const [, path, value] of schedule.paramWrites()) this.checkValue(probe.controls, path, value, clampsFixed);
         const axisClamps = this.checkAxes(probe.controls, axes);
+        measures.ask(a.describePitch, { controls: probe.controls, fixed, points, schedule });
         if (a.bargraphs && a.format === 'ir') throw new Error('--bargraphs cannot be combined with --format ir');
         const bargraphPaths = probe.controls.bargraphs().map((c) => c.path);
         const labels = await this.outputLabels(compiled, probe.outputs);
@@ -731,7 +735,7 @@ class Cli {
             if (passes) totalPasses = passes;
             const notes = isSilent(stats) ? this.silenceNotes(probe, spec.input) : [];
             if (notes.length) silentPoints++;
-            const m = measures.measure(stats, window);
+            const m = measures.measure(stats, window, index);
             const bargraphs = probe.bargraphs();
             const verdict = await verification.judge(
                 { start: spec.skip, channels: window },
@@ -759,8 +763,7 @@ class Cli {
                 if (reduced) entry[reduced[0]] = reduced[1];
                 else entry['channels'] = this.channelsJson(stats);
                 if (segmenter) entry['segments'] = this.segmentsJson(segments);
-                const described = measures.describedJson(m);
-                if (described) entry['describe'] = described;
+                Object.assign(entry, measures.describeJson(m));
                 if (bargraphs.length) entry['bargraphs'] = Object.fromEntries(bargraphs.map(([p, v]) => [p, f64(v)]));
                 if (stats.timing) {
                     const timing = this.timingJson(stats.timing) as { [k: string]: Json };
@@ -1309,6 +1312,8 @@ class Cli {
         }
         for (const axis of axes) for (const v of axis.values) checkPoly(axis.path, v);
         const measures = this.measures(poly.outputs);
+        // one pitch for every render, whatever the point of a sweep
+        measures.ask(a.describePitch, null);
         const spec: PolyRenderSpec = {
             frames: a.render,
             block: a.block,
@@ -1378,8 +1383,7 @@ class Cli {
                     const reduced = measures.reducedJson(m);
                     if (reduced) entry[reduced[0]] = reduced[1];
                     else entry['channels'] = this.channelsJson(stats);
-                    const described = measures.describedJson(m);
-                    if (described) entry['describe'] = described;
+                    Object.assign(entry, measures.describeJson(m));
                     if (stats.timing) entry['timing'] = this.timingJson(stats.timing);
                     runs.push(entry);
                 }
@@ -1431,8 +1435,7 @@ class Cli {
             doc['channels'] = this.channelsJson(stats);
             const reduced = measures.reducedJson(m);
             if (reduced) doc[reduced[0]] = reduced[1];
-            const described = measures.describedJson(m);
-            if (described) doc['describe'] = described;
+            Object.assign(doc, measures.describeJson(m));
             if (clamped.length) doc['clamped'] = clamped.map(clampJson);
             if (notes.length) doc['notes'] = notes;
             if (stats.timing) {

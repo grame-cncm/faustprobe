@@ -104,6 +104,10 @@ const r = await measure(compiler, {
 r.stats.channels[0].rms;      // window statistics
 r.describe.lufs;              // -9.03...
 
+// Follow descriptors in time, and compare the pitch played with the one asked.
+const p = await measure(compiler, { code: source, set: { freq: 440 }, describe: 'pitch,loudness', describePitch: 440, describeEvery: 0.05 });
+p.describeEvery.descriptors.pitch;   // { values, min, minAt, max, maxAt, missing }
+
 // Or run the command itself over an in-memory file system.
 const run = await runInMemory(compiler, ['--double', '--format', 'json', '--sweep', 'freq=110,220', 'a.dsp'], {
   'a.dsp': source,
@@ -130,8 +134,10 @@ Lower level, the pieces are exported one by one:
 | `Probe` | one instance: `set`, `reset`, `render(spec, onFrame)`, `collect`, `bargraphs()`, `controls` |
 | `PolyProbe` | N voices + effect, faustwasm's `FaustPolyWebAudioDsp` (`PolyProbe.create`, voices and effect compiled with `{ poly: true }`): `keyOn`, `keyOff`, `setAll`, `render` |
 | `runCli(argv, compiler, io)` | the command over any `CliIO` (stdout, stderr, file access) |
-| `describe`, `parseDescriptors` | loudness, attack, decay, sustain, centroid, width, roughness, sharpness, lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak |
+| `describe`, `parseDescriptors` | loudness, attack, decay, sustain, centroid, width, roughness, sharpness, pitch, clarity, lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak; the last argument is the pitch asked at each frame, Hz, for pitch and clarity |
+| `follow`, `extremes`, `missing`, `stretches` | the descriptors on consecutive stretches of a window (`--describe-every`), the lowest and the highest value of one and where they are, its stretches without a value |
 | `roughness`, `sharpness` | `(signal, sr, spl)`: the roughness of Daniel & Weber (1997), asper, and the sharpness of DIN 45692, acum, of a signal whose RMS of 1 is heard at `spl` dB SPL (below) |
+| `pitch` | `track(signal, asked, sr)`: the pitch played every 5 ms against the pitch asked at each sample; `pitch(frames)`, the median in cents, and `clarity(frames)`, the mean (below) |
 | `bs1770`, `spectrum`, `freqresp` | K-weighting, gating, true peak; FFT, f0, SFDR, THD; transfer function from an impulse response and the linearity checks |
 | `compare`, `decodeAudio`, `encodeAudio` | sample comparison with tolerances; .wav / .npy / .f64 / .f32 |
 | `Schedule`, `parseNote`, `parseChord`, `parseAt`, `parsePoints` | the scheduled events and sweeps |
@@ -144,7 +150,7 @@ Lower level, the pieces are exported one by one:
 | Controls | `--set`, `--clamp`, `--list-params` (a JSON document with `--format json`), `--at FRAME PATH=VALUE` (sample-accurate) | ported |
 | Bargraphs | `--bargraphs`, the `# bargraph` lines | ported (read after every block, as faust-rs) |
 | Sweeps | `--sweep` (cartesian), `--points FILE`, `--reduce rms\|peak\|energy\|dc\|f0\|sfdr\|thd`, `--f0` | ported |
-| Descriptors | `--describe` (loudness, attack, decay[:DB], sustain:A..B, centroid, width, roughness[:A..B], sharpness[:A..B], lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak), `--describe-hop`, `--describe-fft`, `--describe-spl`, `--lufs-weights` | ported |
+| Descriptors | `--describe` (loudness, attack, decay[:DB], sustain:A..B, centroid, width, roughness[:A..B], sharpness[:A..B], pitch[:A..B], clarity[:A..B], lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak), `--describe-hop`, `--describe-fft`, `--describe-spl`, `--describe-pitch`, `--describe-every`, `--lufs-weights` | ported |
 | Frequency response | `--freqresp N[:FMIN:FMAX]`, `--settle`, `--linearity-tolerance`, with the homogeneity / time-invariance / superposition checks | ported, with a second time-invariance check over long shifts (below) |
 | Verification | `--compare`, `--ref`, `--set-a`, `--set-b`, `--tolerance`, `--rel-tolerance`, `--tolerance-db`, `--compare-outputs`, `--check block[=N,..]\|reset\|reinit=SR0[,..]\|width\|all` | ported (`reinit` calls the module's `init` on the instance) |
 | | `--check determinism` | partly: a second compilation (faustwasm's factory cache cleared) rendered by a fresh instance in the same process; faust-rs renders in an independent process |
@@ -194,13 +200,54 @@ The values, their limits (the roughness of a low note depends on the phases of
 its partials) and how they were checked are in faust-rs's user guide of
 faustprobe.
 
+## The pitch played, and descriptors in time
+
+`--describe-pitch HZ|PATH` gives the pitch asked: a frequency in Hz, or the
+control that asks for it, followed through `--set`, a sweep and `--at`. A control
+named `key`, `note` or `midi` holds a MIDI key (69 is 440 Hz), any other a
+frequency; `midi:PATH` or `hz:PATH` says otherwise. With `--nvoices`, a
+frequency only. Two descriptors compare the render with it, every 5 ms, by the
+normalised square difference of McLeod & Wyvill (ICMC 2005):
+
+- `pitch[:A..B]`, cents: how far the sound plays from the pitch asked, searched
+  within 120 cents; the median of the windows of clarity 0.8 or more. A sound
+  an octave above reads +1200; any other more than 120 cents away has no clear
+  pitch, `NaN`.
+- `clarity[:A..B]`, 0 to 1: how well it repeats at that pitch, the mean. A noise
+  `N` dB below the note reads `1 - 1 / (1 + 10^(N/10))`.
+
+`--describe-every SECONDS` also gives the descriptors on the consecutive
+stretches of that length, then the lowest and the highest value of each and when.
+A stretch is read alone, or over the shortest that the descriptor needs, centred
+on it (one transform for `centroid`, 200 ms for `roughness` and `sharpness`).
+`attack`, `decay`, `sustain`, `lufs`, `lra` and `true-peak` are not followed.
+
+```sh
+$ faustprobe --double -n 8820 --quiet --in zero --set cents=0 --at 4410 cents=-31 --describe pitch --describe-pitch key --describe-every 0.05 test/dsp/note.dsp
+# frames=8820 sr=44100 window=0..8820 (8820 frames)
+# out0: peak=0.27052658615084363 rms=0.1548549697873424 dc=0.0005133602968208464 finite=yes peak_at=6437
+# out1: peak=0.09017552871694788 rms=0.051618323262447384 dc=0.00017112009894028118 finite=yes peak_at=6437
+# describe pitch=-13.525832251825083
+# every 0 0..0.05 pitch=-0.00014972164969874832
+# every 1 0.05..0.1 pitch=-0.00014972165065977488
+# every 2 0.1..0.15 pitch=-30.999511236679503
+# every 3 0.15..0.2 pitch=-30.99882797596979
+# every pitch: min=-30.999511236679503 at 0.1, max=-0.00014972164969874832 at 0
+```
+
+A sweep's rows get `_min`, `_min_at`, `_max`, `_max_at` and `_missing` columns (the
+stretches without a value), JSON a `describe_every` object.
+
 ## Differences from faust-rs's probe
 
-Measured on faust-rs's own snapshot corpus (429 recorded runs, replayed with
+A pitch near 0 cents is the logarithm of a ratio near 1: it moves by up to 5e-12
+cents with the last digits of the samples.
+
+Measured on faust-rs's own snapshot corpus (448 recorded runs, replayed with
 `node tools/snapshots.mjs`, the `provenance` objects left out of both sides)
 and with `npm test`.
 
-- **238 runs identical** byte for byte, **93 identical but for the last digits**
+- **252 runs identical** byte for byte, **98 identical but for the last digits**
   (within faust-rs's own cross-platform tolerance, 1e-9 relative / 1e-12
   absolute).
 - The 98 others:
@@ -361,7 +408,8 @@ not portable. The first two are in faustwasm 0.24.0:
     at 0 dBFS reads -3.01 LUFS; -20 dBFS stereo reads -20 LUFS; loudness range of
     two levels 10 dB apart), true peak, roughness (the reference tone, steady
     sines, the measurements of Fastl & Zwicker), sharpness (the 41 sounds of
-    DIN 45692), parsers, audio files, the passes of
+    DIN 45692), pitch and clarity (detuned tones, an octave above, noise,
+    silence), the stretches and extremes of `--describe-every`, parsers, audio files, the passes of
     `--repeat` (fastest, median, spread), `--non-finite` and `--repeat` read,
     the segments of `--segment`.
   - `test/freqresp.test.mjs`: the long shifts of the time-invariance check; a
@@ -371,9 +419,11 @@ not portable. The first two are in faustwasm 0.24.0:
     byte: the `provenance` of every JSON document and of `-v --format json`,
     the passes of `--time --repeat` (the reported time is the fastest; the
     samples are those of a render without it), the refusals of `--repeat` and
-    `--non-finite`.
-  - `test/rust.test.mjs`: 83 commands run by both probes (oscillators, filters
-    with `--freqresp`, envelopes, roughness and sharpness with `--describe`,
+    `--non-finite`; and `measure()` with `describePitch` and `describeEvery`,
+    against the command.
+  - `test/rust.test.mjs`: 105 commands run by both probes (oscillators, filters
+    with `--freqresp`, envelopes, roughness, sharpness and pitch with
+    `--describe`, `--describe-every`,
     LUFS, polyphonic notes and chords, `--eval`, `--non-finite report`,
     `--list-params --format json`, `--check reinit`, `--tolerance-db`,
     `--segment`, errors), compared number by number, the `provenance` objects
@@ -383,7 +433,8 @@ not portable. The first two are in faustwasm 0.24.0:
     predates the BS.1770 descriptors skips the LUFS cases, one that predates
     `--non-finite`, `--repeat` and the provenance skips theirs, one that
     predates `--check reinit`, `--tolerance-db` and `--segment` too, and one that
-    predates `roughness`, `sharpness` and `--describe-spl`.
+    predates `roughness`, `sharpness` and `--describe-spl`, or `pitch`, `clarity`,
+    `--describe-pitch` and `--describe-every`.
 - `node tools/snapshots.mjs [FAUST_RS_DIR]` replays faust-rs's snapshot corpus
   and sorts the runs (`--show` writes the differing recordings, `--json` writes a
   report).

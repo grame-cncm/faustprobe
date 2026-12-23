@@ -42,6 +42,28 @@ const CASES = [
     ['roughness and sharpness of silence', ['--double', '-n', '8820', '--quiet', '--in', 'zero', '--describe', 'roughness,sharpness', d('thru.dsp')], { rel: 0 }],
     ['a stretch shorter than a frame', ['--double', '-n', '8819', '--describe', 'roughness', d('am.dsp')], { rel: 0 }],
     ['--describe-spl without roughness or sharpness', ['--describe', 'loudness', '--describe-spl', '80', d('am.dsp')], { rel: 0 }],
+    ['pitch and clarity against a frequency', ['--double', '-n', '8820', '--quiet', '--in', 'zero', '--describe', 'pitch,clarity,pitch:0.05..0.15', '--describe-pitch', '4.4e2', d('note.dsp')], { rel: 1e-9, pitch: true }],
+    ['pitch against a MIDI key swept, single', ['-n', '8820', '--in', 'zero', '--sweep', 'key=28,45,69,96', '--describe', 'pitch,clarity', '--describe-pitch', 'key', d('note.dsp')], { rel: 1e-6, pitch: true }],
+    ['pitch an octave above, 96 kHz', ['--double', '--sr', '96000', '-n', '9600', '--quiet', '--in', 'zero', '--set', 'cents=1190', '--describe', 'pitch,clarity', '--describe-pitch', 'midi:key', d('note.dsp')], { rel: 1e-9, pitch: true }],
+    ['pitch of noise and of silence', ['--double', '-n', '8820', '--in', 'white:3', '--sweep', 'gain=0,1', '--describe', 'pitch,clarity', '--describe-pitch', '440', d('meter.dsp')], { rel: 1e-9, pitch: true }],
+    ['--describe-every, --at and --skip', ['--double', '-n', '22050', '--skip', '1000', '--quiet', '--in', 'zero', '--set', 'key=60', '--at', '500', 'key=62', '--at', '9000', 'key=67', '--at', '15000', 'cents=17', '--describe', 'pitch:0.05..0.45,clarity,loudness,centroid,width,sample-peak,lufs-momentary,attack', '--describe-pitch', 'key', '--describe-every', '0.05', d('note.dsp')], { rel: 1e-9, pitch: true }],
+    ['--describe-every shorter than a frame of roughness', ['--double', '-n', '17640', '--quiet', '--in', 'zero', '--at', '8820', 'fm=150', '--describe', 'roughness,sharpness:0.1..0.35', '--describe-every', '0.03', d('am.dsp')], { rel: 1e-9, pitch: true }],
+    ['--describe-every --sweep', ['--double', '-n', '8820', '--in', 'zero', '--at', '4410', 'cents=12', '--sweep', 'key=57,69', '--describe', 'pitch,attack,loudness', '--describe-pitch', 'key', '--describe-every', '0.04', d('note.dsp')], { rel: 1e-9, pitch: true }],
+    ['--describe-every --sweep, stretches without a value', ['--double', '-n', '8820', '--in', 'zero', '--at', '4410', 'cents=-300', '--sweep', 'pan=0,0.5', '--describe', 'pitch,clarity,width', '--describe-pitch', '440', '--describe-every', '0.05', d('note.dsp')], { rel: 1e-9, abs: 1e-9, pitch: true }],
+    ['--describe-every, JSON', ['--double', '-n', '8820', '--in', 'zero', '--at', '4410', 'cents=-300', '--format', 'json', '--describe', 'pitch:0.05..0.2,loudness', '--describe-pitch', '440', '--describe-every', '0.05', d('note.dsp')], { rel: 1e-9, pitch: true }],
+    ['--describe-every --nvoices', ['--double', '--nvoices', '2', '-n', '8820', '--quiet', '--note', '69@0..6000', '--describe', 'pitch,loudness', '--describe-pitch', '435', '--describe-every', '0.05', d('synth.dsp')], { rel: 1e-9, pitch: true }],
+    ['--describe-every --nvoices --sweep, JSON', ['--double', '--nvoices', '2', '-n', '8820', '--format', 'json', '--note', '69@0', '--sweep', 'gain=0.25,0.5', '--describe', 'pitch', '--describe-pitch', '435', '--describe-every', '0.1', d('synth.dsp')], { rel: 1e-9, pitch: true }],
+    ['pitch without --describe-pitch', ['--describe', 'loudness,pitch:0..0.1', d('note.dsp')], { rel: 0, pitch: true }],
+    ['--describe-pitch without pitch or clarity', ['--describe', 'loudness', '--describe-pitch', '440', d('note.dsp')], { rel: 0, pitch: true }],
+    ['--describe-pitch, not a number', ['--describe', 'pitch', '--describe-pitch', '0x10', d('note.dsp')], { rel: 0, pitch: true }],
+    ['--describe-pitch, a pitch out of what is followed', ['--describe', 'clarity', '--describe-pitch', 'inf', d('note.dsp')], { rel: 0, pitch: true }],
+    ['--describe-pitch, a stretch too short for a pitch', ['--in', 'zero', '--at', '100', 'key=28', '--describe', 'pitch:0..0.05', '--describe-pitch', 'key', d('note.dsp')], { rel: 0, pitch: true }],
+    ['--describe-pitch refuses a control with --nvoices', ['--nvoices', '2', '--describe', 'pitch', '--describe-pitch', 'freq', d('synth.dsp')], { rel: 0, pitch: true }],
+    ['--describe-every of what is not followed', ['--describe', 'attack,decay', '--describe-every', '0.1', d('note.dsp')], { rel: 0, pitch: true }],
+    ['--describe-every NaN', ['--describe', 'loudness', '--describe-every', 'nan', d('note.dsp')], { rel: 0, pitch: true }],
+    ['--describe-every shorter than a sample', ['--describe', 'loudness', '--describe-every', '1e-6', d('note.dsp')], { rel: 0, pitch: true }],
+    ['--describe-every longer than the window', ['--describe', 'loudness', '--describe-every', '0.5', d('note.dsp')], { rel: 0, pitch: true }],
+    ['--describe-every, a stretch that holds none', ['--describe', 'centroid:0.11..0.19', '--describe-every', '0.1', d('note.dsp')], { rel: 0, pitch: true }],
     ['tone LUFS sweep', ['--double', '--sr', '48000', '-n', '96000', '--sweep', 'level=-30,-20,-10', '--describe', 'lufs,true-peak', d('tone.dsp')], { rel: 1e-9 }],
     ['synth --nvoices --list-params', ['--nvoices', '4', '--list-params', d('synth.dsp')], { rel: 0 }],
     ['synth --nvoices notes and chord', ['--double', '--nvoices', '4', '-n', '13230', '--quiet', '--note', '60@0..4410', '--chord', '64,67:100@2205..8820', d('synth.dsp')], { rel: 1e-9 }],
@@ -111,6 +133,9 @@ const KNOWS_LUFS = RUST !== null && !/unknown descriptor/.test(rust(['-n', '1', 
 /** Whether faust-rs's probe knows roughness, sharpness and --describe-spl (after 0.10.0). */
 const KNOWS_ROUGHNESS = RUST !== null && !/unknown descriptor/.test(rust(['-n', '1', '--describe', 'roughness', d('osc.dsp')]).stderr);
 
+/** Whether faust-rs's probe knows pitch, clarity, --describe-pitch and --describe-every (after 0.10.0). */
+const KNOWS_PITCH = RUST !== null && rust(['-n', '1', '--quiet', '--describe', 'sample-peak', '--describe-every', '1e-5', d('osc.dsp')]).status !== 2;
+
 /**
  * Whether faust-rs's probe renders polyphony as faustwasm does (global
  * allocation date, fade-in, block grid kept): the same faust-rs commit
@@ -137,6 +162,9 @@ function skipOf(args, tolerance) {
     if (!RUST) return 'faust-rs faustprobe is not installed';
     if (!KNOWS_STEP4 && tolerance.step4) {
         return `${RUST} predates --check reinit, --tolerance-db and --segment: set FAUSTPROBE_RUST to a newer build`;
+    }
+    if (!KNOWS_PITCH && tolerance.pitch) {
+        return `${RUST} predates pitch, clarity, --describe-pitch and --describe-every: set FAUSTPROBE_RUST to a newer build`;
     }
     if (!KNOWS_REPORT && tolerance.report) {
         return `${RUST} predates --non-finite, --repeat and the provenance: set FAUSTPROBE_RUST to a newer build`;

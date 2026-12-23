@@ -4,13 +4,25 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { debugF32, debugF64, displayF64, jsonF64, prettyJson, f64 } from '../dist/number.js';
 import * as bs1770 from '../dist/bs1770.js';
-import { checkDescriptors, DEFAULT_DESCRIBE_SETTINGS, describe, parseDescriptors } from '../dist/describe.js';
+import {
+    checkDescriptors,
+    checkEvery,
+    checkPitch,
+    DEFAULT_DESCRIBE_SETTINGS,
+    describe,
+    extremes,
+    follow,
+    missing,
+    parseDescriptors,
+    stretches,
+} from '../dist/describe.js';
+import * as pitch from '../dist/pitch.js';
 import { DEFAULT_SPL, NOISE_BANDWIDTH } from '../dist/psychoacoustics.js';
 import { roughness } from '../dist/roughness.js';
 import { acum, bandLevels, filterResponses, sharpness, specificLoudness, weightedMoment } from '../dist/sharpness.js';
 import { parseNote, parseAt, parsePoints } from '../dist/schedule.js';
 import { parseArgs } from '../dist/args.js';
-import { white, parseInput, Segmenter, firstNonFinite } from '../dist/render.js';
+import { white, parseInput, parseRustF64, Segmenter, firstNonFinite } from '../dist/render.js';
 import { decodeAudio, encodeAudio } from '../dist/audio.js';
 import { fastestPass, passesSpread } from '../dist/timing.js';
 
@@ -186,6 +198,174 @@ test('--describe-spl is the level roughness and sharpness are heard at', () => {
     assert.throws(check('sharpness:0.1..0.2', 9600), /`sharpness:0\.1\.\.0\.2` covers 4800 samples/);
     assert.throws(check('loudness', 9600, spl80), /neither is asked/);
     assert.throws(check('roughness', 9600, { ...spl80, spl: NaN }), /--describe-spl NaN is not a number of dB/);
+});
+
+/** A band-limited tone like a sawtooth, its frequency given at each second. */
+function tone(hz, seconds, sr = 48000) {
+    let phase = 0;
+    return Float64Array.from({ length: Math.trunc(seconds * sr) }, (_, i) => {
+        const f = hz(i / sr);
+        phase = (phase + f / sr) % 1;
+        let sum = 0;
+        for (let k = 1; k <= 20 && k * f < 0.45 * sr; k++) sum += Math.sin(2 * Math.PI * k * phase) / k;
+        return 0.2 * sum;
+    });
+}
+
+const noise = (n) => Float64Array.from({ length: n }, (_, i) => white(5n, 0, i));
+const detuned = (hz, cents) => hz * Math.pow(2, cents / 1200);
+const constant = (value, n) => new Float64Array(n).fill(value);
+
+/** The pitch, in cents from `hz`, and its clarity. */
+function against(signal, hz, sr = 48000) {
+    const frames = pitch.track(signal, constant(hz, signal.length), sr);
+    return [pitch.pitch(frames), pitch.clarity(frames)];
+}
+
+test('pitch: a tone is as far as it is detuned, at every rate', () => {
+    for (const sr of [44100, 48000, 192000]) {
+        for (const hz of [41.2, 110, 440, 1760, 4186]) {
+            for (const off of [-94, -10, 0, 3, 60]) {
+                const [cents, clear] = against(tone(() => detuned(hz, off), 0.2, sr), hz, sr);
+                within(cents, off, 2, `${hz} Hz at ${sr}`);
+                // the parabola reads a dip of few samples a little high
+                assert.ok(clear > (sr / hz < 30 ? 0.95 : 0.99), `${hz} Hz, ${off} cents at ${sr}: ${clear}`);
+            }
+        }
+    }
+});
+
+test('pitch: an octave above reads +1200, an octave below, a noise and a silence have none', () => {
+    within(against(tone(() => 440, 0.2), 220)[0], 1200, 2, 'an octave above');
+    let [cents, clear] = against(tone(() => 110, 0.2), 220);
+    assert.ok(Number.isNaN(cents) && clear < pitch.CLEAR, `an octave below: ${cents} ${clear}`);
+    [cents, clear] = against(noise(24000), 440);
+    assert.ok(Number.isNaN(cents) && clear < 0.4, `noise: ${cents} ${clear}`);
+    // a constant is a silence, not a period
+    for (const level of [0, 0.5]) assert.deepEqual(against(constant(level, 24000), 440), [NaN, NaN]);
+});
+
+test('clarity: a noise N dB below a tone reads 1 - 1/(1 + 10^(N/10))', () => {
+    const x = tone(() => 440, 0.5);
+    const n = noise(x.length);
+    const power = (v) => v.reduce((sum, s) => sum + s * s, 0);
+    for (const below of [5, 10, 20]) {
+        const gain = Math.sqrt(power(x) / power(n) / Math.pow(10, below / 10));
+        const [cents, clear] = against(x.map((v, i) => v + gain * n[i]), 440);
+        within(clear, 1 - 1 / (1 + Math.pow(10, below / 10)), 0.03, `${below} dB`);
+        if (clear >= pitch.CLEAR) within(cents, 0, 5, `${below} dB`);
+    }
+});
+
+test('pitch: a change of the pitch asked mixes no two notes, and the shortest stretch holds one window', () => {
+    const hz = (t) => (t < 0.3 ? 220 : 330);
+    const x = tone(hz, 0.6);
+    const frames = pitch.track(x, x.map((_, i) => hz(i / 48000)), 48000);
+    assert.ok(frames.length > 100 && frames.every((f) => Math.abs(f.cents) < 2 && f.clarity > 0.99));
+    assert.deepEqual(pitch.track(x, constant(0, x.length), 48000), []);
+    assert.equal(pitch.shortest([0, NaN], 48000), null);
+    for (const f of [41.2, 440, 4186]) {
+        const n = pitch.shortest([f], 48000);
+        const y = tone(() => f, 0.2);
+        assert.equal(pitch.track(y.subarray(0, n), constant(f, n), 48000).length, 1);
+        assert.equal(pitch.track(y.subarray(0, n - 1), constant(f, n - 1), 48000).length, 0);
+    }
+    assert.ok(Number.isNaN(pitch.median([])));
+    assert.equal(pitch.median([3, 1, 2]), 2);
+    assert.equal(pitch.median([4, 1, 2, 3]), 2.5);
+    assert.equal(pitch.median([-Infinity, -Infinity]), -Infinity);
+});
+
+/** `follow` at 32 kHz, checked as the command checks it. */
+function followed(channels, text, hz, every) {
+    const list = parseDescriptors(text);
+    const n = channels[0].length;
+    checkDescriptors(list, DEFAULT_DESCRIBE_SETTINGS, channels.length, n, 32000);
+    checkPitch(list, [{ from: 0, to: n, hz }], n, 32000);
+    checkEvery(list, every, n, 32000);
+    return follow(channels, 32000, list, DEFAULT_DESCRIBE_SETTINGS, constant(hz, n), every);
+}
+
+test('--describe-every: what changes is seen on its stretch', () => {
+    // 440 Hz, 60 cents flat and half as loud from 0.4 to 0.5 s
+    let phase = 0;
+    const x = Float64Array.from({ length: 32000 }, (_, i) => {
+        const low = i >= 12800 && i < 16000;
+        phase += detuned(440, low ? -60 : 0) / 32000;
+        return Math.sin(2 * Math.PI * phase) * (low ? 0.25 : 0.5);
+    });
+    const all = followed([x], 'pitch,clarity,loudness,sample-peak,attack', 440, 0.05);
+    // attack is a whole note's
+    assert.deepEqual(all.map((f) => f.descriptor.kind), ['pitch', 'clarity', 'loudness', 'sample-peak']);
+    assert.ok(all.every((f) => f.values.length === 20 && missing(f) === 0));
+    const [least, most] = extremes(all[0]);
+    assert.equal(least[0], 8);
+    within(least[1], -60, 1, 'the lowest');
+    within(most[1], 0, 1, 'the highest');
+    for (const f of all.slice(2)) {
+        const [low, high] = extremes(f);
+        assert.ok(low[0] >= 8 && low[0] < 10 && high[0] !== 8, f.descriptor.kind);
+        within(high[1] - low[1], 6.0206, 0.1, f.descriptor.kind);
+    }
+});
+
+test('--describe-every: a stretch is read alone, or over the shortest that can be', () => {
+    const x = Float64Array.from({ length: 32000 }, (_, i) => Math.sin(i * i * 1e-5));
+    const alone = (from, to) => describe([x.subarray(from, to)], 32000, parseDescriptors('centroid'))[0];
+    const read = (text, every) => followed([x], text, 440, every)[0].values;
+    // 0.1 s is 3200 samples, more than a transform
+    assert.deepEqual(read('centroid', 0.1), Array.from({ length: 10 }, (_, k) => alone(k * 3200, (k + 1) * 3200)));
+    // 0.01 s is 320: 2048 around it, moved within the window at its ends
+    let values = read('centroid', 0.01);
+    assert.equal(values.length, 100);
+    assert.deepEqual([values[0], values[50], values[99]], [alone(0, 2048), alone(16000 - 864, 16000 + 1184), alone(32000 - 2048, 32000)]);
+    // and within its own stretch, outside which it has no value
+    values = read('centroid:0.2..0.4', 0.01);
+    assert.equal(values.filter((v) => v !== null).length, 20);
+    assert.deepEqual([values[19], values[20], values[39], values[40]], [null, alone(6400, 8448), alone(12800 - 2048, 12800), null]);
+});
+
+test('--describe-every: stretches are whole, extremes leave out what is no number', () => {
+    assert.equal(stretches(32000, 0.05, 32000), 20);
+    assert.equal(stretches(31999, 0.05, 32000), 19);
+    assert.equal(stretches(44100, 0.1, 44100), 10);
+    assert.equal(stretches(100, 0.05, 32000), 0);
+    // 0.7 / 0.1 is 6.999...
+    assert.equal(stretches(33600, 0.1, 48000), 7);
+    const of = (...values) => ({ descriptor: { kind: 'loudness' }, values });
+    assert.deepEqual(extremes(of(null, NaN, 2, -1, 2)), [[3, -1], [2, 2]]);
+    assert.equal(missing(of(null, NaN, 2, -1, 2)), 1);
+    assert.equal(extremes(of(null, NaN)), null);
+    // the first of values that rounding alone tells apart
+    assert.deepEqual(extremes(of(1 + 1e-12, 1, 1 + 2e-12)), [[0, 1], [0, 1 + 2e-12]]);
+    assert.deepEqual(extremes(of(-3, -Infinity, -Infinity)), [[1, -Infinity], [0, -3]]);
+});
+
+test('what cannot be followed is refused', () => {
+    const every = (text, seconds) => () => checkEvery(parseDescriptors(text), seconds, 32000, 32000);
+    every('loudness,attack', 0.05)();
+    assert.throws(every('attack,decay,lufs,true-peak', 0.05), /none is asked/);
+    for (const seconds of [0, -1, NaN, Infinity]) assert.throws(every('loudness', seconds), /must be a positive number of seconds/);
+    assert.throws(every('loudness', 1e-6), /--describe-every 0\.000001 is shorter than one sample at 32000 Hz/);
+    assert.throws(every('loudness', 1.5), /longer than the window of 1 s \(32000 frames\)/);
+    assert.throws(every('centroid:0.21..0.29', 0.1), /`centroid:0\.21\.\.0\.29` holds no whole stretch/);
+    const list = parseDescriptors('pitch:0.1..0.15');
+    // 0.1..0.15 s is 3200..4800; what is asked before and after it does not count
+    const asked = (...spans) => () => checkPitch(list, spans.map(([from, to, hz]) => ({ from, to, hz })), 32000, 32000);
+    asked([0, 32000, 440])();
+    asked([0, 3200, 41], [3200, 4800, 440], [4800, 32000, 41])();
+    assert.throws(asked([0, 4000, 440], [4000, 32000, 41]), /covers 1600 samples; the lowest pitch asked needs/);
+    for (const spans of [[[0, 32000, 0], [0, 32000, 1]], [[0, 3200, 440], [4800, 32000, 440]], []]) {
+        assert.throws(asked(...spans), /from 20 Hz to 5 kHz; none is/);
+    }
+    assert.throws(() => describe([new Float64Array(32000)], 32000, list), /needs the pitch asked at each of the 32000 frames/);
+});
+
+test('a frequency is read as Rust reads an f64', () => {
+    for (const [text, value] of [['440', 440], ['4.4e2', 440], ['+.5', 0.5], ['inf', Infinity], ['-Infinity', -Infinity], ['NaN', NaN]]) {
+        assert.ok(Object.is(parseRustF64(text), value), text);
+    }
+    for (const text of ['', '0x10', ' 440', '440 ', '4_4', '.', '1e', '+-inf']) assert.equal(parseRustF64(text), null, `\`${text}\``);
 });
 
 test('white noise is SplitMix64 of (seed, channel, frame), as in faust-rs', () => {

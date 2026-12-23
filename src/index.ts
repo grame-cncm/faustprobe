@@ -17,11 +17,24 @@ export { Schedule, parseAt, parseAssignment, parseNote, parseChord, parseAxis, p
 export type { Axis, Point, Event } from './schedule.js';
 export { parseInput, white, StatsAccumulator, isSilent, firstNonFinite, firstAbove } from './render.js';
 export type { InputMode, RenderStats, ChannelStats } from './render.js';
-export { describe, parseDescriptors, checkDescriptors, descriptorName, DEFAULT_DESCRIBE_SETTINGS } from './describe.js';
-export type { Descriptor, DescribeSettings } from './describe.js';
+export {
+    describe,
+    follow,
+    parseDescriptors,
+    checkDescriptors,
+    checkPitch,
+    checkEvery,
+    stretches,
+    extremes,
+    missing,
+    descriptorName,
+    DEFAULT_DESCRIBE_SETTINGS,
+} from './describe.js';
+export type { AskedPitch, Descriptor, DescribeSettings, Followed } from './describe.js';
 export * as bs1770 from './bs1770.js';
 export { roughness } from './roughness.js';
 export { sharpness } from './sharpness.js';
+export * as pitch from './pitch.js';
 export * as spectrum from './spectrum.js';
 export * as freqresp from './freqresp.js';
 export { compare, agrees, firstBeyond } from './compare.js';
@@ -29,6 +42,7 @@ export type { Samples, Tolerance, Comparison } from './compare.js';
 export { decodeAudio, encodeAudio, formatOf } from './audio.js';
 export { EvalProgram } from './eval.js';
 export { Measures } from './measure.js';
+export type { FollowedValues } from './measure.js';
 export { prettyJson, debugF64, displayF64 } from './number.js';
 export { VERSION } from './version.js';
 export { measure } from './measure-api.js';

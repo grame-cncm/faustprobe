@@ -1,10 +1,13 @@
 // The options of the audit's short batch that faust-rs's probe cannot be
 // compared with byte for byte: the durations of --repeat, and the provenance,
-// which names this implementation. Run in-process, no faust-rs needed.
+// which names this implementation; and measure(), against the command. Run
+// in-process, no faust-rs needed.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
 import { ts } from './helpers.mjs';
+import { createNodeCompiler, measure } from '../dist/node/index.js';
 
 const d = (f) => `test/dsp/${f}`;
 process.chdir(new URL('..', import.meta.url).pathname);
@@ -83,4 +86,35 @@ test('--repeat and --non-finite are refused where they do not apply', async () =
         assert.equal(r.status, status, `${args.join(' ')}: ${r.stderr}`);
         assert.match(r.stderr, message, args.join(' '));
     }
+});
+
+test('measure() follows the descriptors in time and compares the pitch asked, as the command', async () => {
+    const compiler = await createNodeCompiler();
+    const code = fs.readFileSync(d('note.dsp'), 'utf8');
+    const request = {
+        code,
+        name: 'note',
+        frames: 8820,
+        input: 'zero',
+        at: [[4410, 'cents', -300]],
+        describe: 'pitch,attack,loudness',
+        describePitch: 440,
+        describeEvery: 0.05,
+    };
+    const { describe, describeEvery } = await measure(compiler, request);
+    const command = await ts(['--double', '-n', '8820', '--in', 'zero', '--at', '4410', 'cents=-300', '--format', 'json',
+        '--describe', request.describe, '--describe-pitch', '440', '--describe-every', '0.05', d('note.dsp')]);
+    const run = JSON.parse(command.stdout).runs[0];
+    assert.deepEqual(describe, run.describe);
+    assert.deepEqual(describeEvery.at, [0, 0.05, 0.1, 0.15]);
+    assert.deepEqual(Object.keys(describeEvery.descriptors), ['pitch', 'loudness']);
+    for (const [name, f] of Object.entries(describeEvery.descriptors)) {
+        const { values, min, min_at: minAt, max, max_at: maxAt, missing } = run.describe_every.descriptors[name];
+        assert.deepEqual({ ...f, values: f.values.map((v) => (Number.isNaN(v) ? null : v)) }, { values, min, minAt, max, maxAt, missing });
+    }
+    // 300 cents away is no pitch near the one asked
+    assert.equal(describeEvery.descriptors.pitch.missing, 2);
+    await assert.rejects(measure(compiler, { ...request, describePitch: undefined }), /compares the render with the pitch asked/);
+    await assert.rejects(measure(compiler, { ...request, describe: 'loudness' }), /neither is asked/);
+    await assert.rejects(measure(compiler, { ...request, describeEvery: 1 }), /longer than the window/);
 });

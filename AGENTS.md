@@ -47,8 +47,8 @@ libfaust and the LLVM JIT) and this one.
 - `src/engine.ts`: `ProbeCompiler`, `Probe` (mono, via faustwasm's
   `FaustOfflineProcessor`), `PolyProbe` (via `FaustPolyWebAudioDsp`).
 - Measures: `render.ts` (inputs, statistics), `describe.ts`, `bs1770.ts`,
-  `roughness.ts` and `sharpness.ts` (on `psychoacoustics.ts`), `spectrum.ts`,
-  `freqresp.ts`, `compare.ts`, `measure.ts`, `timing.ts`.
+  `roughness.ts` and `sharpness.ts` (on `psychoacoustics.ts`), `pitch.ts`,
+  `spectrum.ts`, `freqresp.ts`, `compare.ts`, `measure.ts`, `timing.ts`.
 - `number.ts`: Rust-compatible number printing (shortest round-trip, `1.0`,
   `1e-5`, sorted-key JSON). Use it for every number the command prints.
 - `measure-api.ts`: the high-level `measure()` and `runInMemory()`.
@@ -64,7 +64,8 @@ npm test        # build + node --test test/*.test.mjs
 ```
 
 - `test/unit.test.mjs`: formats, BS.1770 reference signals, roughness and
-  sharpness against published values, parsers, audio files.
+  sharpness against published values, pitch and clarity, the stretches of
+  `--describe-every`, parsers, audio files.
 - `test/freqresp.test.mjs`: the long-shift time-invariance check.
 - `test/rust.test.mjs`: the same commands run by this port and by faust-rs's
   probe (`FAUSTPROBE_RUST`, else `/usr/local/bin/faustprobe`, else `PATH`),

@@ -138,10 +138,10 @@ export function loudnessRange(power: Float64Array, sr: number): number {
     return gated[rank(95)] - gated[rank(10)];
 }
 
-/** Largest sample magnitude of all channels, dBFS. */
-export function samplePeak(channels: ArrayLike<number>[]): number {
+/** Largest sample magnitude of all channels, dBFS, over the samples `[from, to)`. */
+export function samplePeak(channels: ArrayLike<number>[], from = 0, to = Infinity): number {
     let peak = 0;
-    for (const x of channels) for (let i = 0; i < x.length; i++) peak = Math.max(peak, Math.abs(x[i]));
+    for (const x of channels) for (let i = from; i < Math.min(x.length, to); i++) peak = Math.max(peak, Math.abs(x[i]));
     return 20 * Math.log10(peak);
 }
 

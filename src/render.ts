@@ -132,7 +132,7 @@ export function checkImpulseChannel(input: InputMode, inputs: number): void {
  */
 export function parseRustF64(text: string): number | null {
     if (/^[+-]?(\d+\.?\d*([eE][+-]?\d+)?|\.\d+([eE][+-]?\d+)?)$/.test(text)) return Number(text);
-    const lower = text.toLowerCase().replace(/^\+/, '');
+    const lower = text.toLowerCase().replace(/^\+(?!-)/, '');
     if (lower === 'inf' || lower === 'infinity') return Infinity;
     if (lower === '-inf' || lower === '-infinity') return -Infinity;
     if (lower === 'nan' || lower === '-nan') return NaN;

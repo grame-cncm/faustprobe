@@ -35,7 +35,7 @@ const expectedDir = path.join(crate, 'tests/output/expected');
 
 const TMP = '<TMP>';
 const CRATE = '<CRATE>';
-const TEXT_LIMIT = 32 * 1024;
+const TEXT_LIMIT = 40 * 1024;
 
 function fnv1a64(bytes) {
     let h = 0xcbf29ce484222325n;

@@ -50,6 +50,10 @@ export interface Args {
     describeHop: number | null;
     describeFft: number | null;
     describeSpl: number | null;
+    /** `--describe-pitch HZ|PATH`: a frequency, or the control that asks for it. */
+    describePitch: string | null;
+    /** `--describe-every SECONDS`. */
+    describeEvery: number | null;
     lufsWeights: number[];
     ats: [string, string][];
     notes: string[];
@@ -118,6 +122,8 @@ function defaults(): Args {
         describeHop: null,
         describeFft: null,
         describeSpl: null,
+        describePitch: null,
+        describeEvery: null,
         lufsWeights: [],
         ats: [],
         notes: [],
@@ -263,6 +269,8 @@ const VALUED = new Set([
     '--describe-hop',
     '--describe-fft',
     '--describe-spl',
+    '--describe-pitch',
+    '--describe-every',
     '--lufs-weights',
     '--note',
     '--chord',
@@ -531,6 +539,12 @@ export function parseArgs(argv: string[]): Args {
             case '--describe-spl':
                 a.describeSpl = float(name, v);
                 break;
+            case '--describe-pitch':
+                a.describePitch = v;
+                break;
+            case '--describe-every':
+                a.describeEvery = float(name, v);
+                break;
             case '--lufs-weights':
                 a.lufsWeights.push(...v.split(',').map((x) => float(name, x)));
                 break;
@@ -619,6 +633,8 @@ export function parseArgs(argv: string[]): Args {
         ['--describe-hop', '--describe'],
         ['--describe-fft', '--describe'],
         ['--describe-spl', '--describe'],
+        ['--describe-pitch', '--describe'],
+        ['--describe-every', '--describe'],
         ['--lufs-weights', '--describe'],
         ['--fold', '--svg'],
         ['--fold-complexity', '--svg'],
@@ -716,12 +732,18 @@ Sweeps and measures:
       --f0 <HZ>                Fundamental of sfdr / thd
       --describe <LIST>        loudness, attack, decay[:DB], sustain:A..B, centroid[:A..B],
                                width[:A..B], roughness[:A..B] (Daniel & Weber, asper),
-                               sharpness[:A..B] (DIN 45692, acum), lufs, lufs-momentary,
-                               lufs-short, lra, sample-peak, true-peak
+                               sharpness[:A..B] (DIN 45692, acum), pitch[:A..B] (cents from
+                               the pitch asked), clarity[:A..B] (0 to 1), lufs,
+                               lufs-momentary, lufs-short, lra, sample-peak, true-peak
       --describe-hop <S>       Envelope frame, seconds [default: 0.01]
       --describe-fft <N>       Transform length of centroid [default: 2048]
       --describe-spl <DB>      Sound pressure level at which roughness and sharpness hear a
                                signal of RMS 1 [default: 94]
+      --describe-pitch <HZ|PATH>  Pitch asked, for pitch and clarity: a frequency, or the
+                               control that asks for it (key, note, midi: a MIDI key;
+                               midi:PATH or hz:PATH says otherwise)
+      --describe-every <S>     Also follow --describe on consecutive stretches of S seconds,
+                               with the min and max of each descriptor and when
       --lufs-weights <G,...>   BS.1770 weight of each output
 
 Comparisons:

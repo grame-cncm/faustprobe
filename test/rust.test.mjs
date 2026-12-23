@@ -35,6 +35,13 @@ const CASES = [
     ['decay --describe', ['--double', '-n', '44100', '--quiet', '--describe', 'loudness,attack,decay,decay:20,centroid,width', d('decay.dsp')], { rel: 1e-9 }],
     ['adsr (stdfaust) --describe', ['--double', '-n', '44100', '--quiet', '--in', 'zero', '--at', '441', 'gate=1', '--at', '22050', 'gate=0', '--describe', 'attack,sustain:0.2..0.4,decay', d('adsr.dsp')], { rel: 1e-6 }],
     ['tone LUFS, EBU R 128', ['--double', '--sr', '48000', '-n', '480000', '--quiet', '--set', 'level=-20', '--describe', 'lufs,lufs-momentary,lufs-short,lra,sample-peak,true-peak', d('tone.dsp')], { rel: 1e-9 }],
+    ['roughness and sharpness', ['--double', '-n', '17640', '--in', 'zero', '--sweep', 'fm=4,30,70,150,500', '--describe', 'roughness,roughness:0.1..0.35,sharpness', d('am.dsp')], { rel: 1e-9 }],
+    ['roughness and sharpness, 48 kHz, pure sines', ['--double', '--sr', '48000', '-n', '9600', '--in', 'zero', '--set', 'depth=0', '--sweep', 'fc=100,1000,6000', '--sweep', 'level=-34,-14', '--describe', 'roughness,sharpness', d('am.dsp')], { rel: 1e-9, abs: 1e-12 }],
+    ['roughness and sharpness of noise, 96 kHz', ['--double', '--sr', '96000', '-n', '38400', '--quiet', '--in', 'white:3', '--set', 'cutoff=5000', '--describe', 'roughness,sharpness', d('filt.dsp')], { rel: 1e-9 }],
+    ['--describe-spl, JSON', ['--double', '-n', '8820', '--in', 'zero', '--format', 'json', '--describe', 'roughness,sharpness', '--describe-spl', '114', d('am.dsp')], { rel: 1e-9, abs: 1e-12 }],
+    ['roughness and sharpness of silence', ['--double', '-n', '8820', '--quiet', '--in', 'zero', '--describe', 'roughness,sharpness', d('thru.dsp')], { rel: 0 }],
+    ['a stretch shorter than a frame', ['--double', '-n', '8819', '--describe', 'roughness', d('am.dsp')], { rel: 0 }],
+    ['--describe-spl without roughness or sharpness', ['--describe', 'loudness', '--describe-spl', '80', d('am.dsp')], { rel: 0 }],
     ['tone LUFS sweep', ['--double', '--sr', '48000', '-n', '96000', '--sweep', 'level=-30,-20,-10', '--describe', 'lufs,true-peak', d('tone.dsp')], { rel: 1e-9 }],
     ['synth --nvoices --list-params', ['--nvoices', '4', '--list-params', d('synth.dsp')], { rel: 0 }],
     ['synth --nvoices notes and chord', ['--double', '--nvoices', '4', '-n', '13230', '--quiet', '--note', '60@0..4410', '--chord', '64,67:100@2205..8820', d('synth.dsp')], { rel: 1e-9 }],
@@ -101,6 +108,9 @@ const CASES = [
 /** Whether faust-rs's probe knows the BS.1770 descriptors (from 0.9.8's later builds). */
 const KNOWS_LUFS = RUST !== null && !/unknown descriptor/.test(rust(['-n', '1', '--describe', 'lufs', d('osc.dsp')]).stderr);
 
+/** Whether faust-rs's probe knows roughness, sharpness and --describe-spl (after 0.10.0). */
+const KNOWS_ROUGHNESS = RUST !== null && !/unknown descriptor/.test(rust(['-n', '1', '--describe', 'roughness', d('osc.dsp')]).stderr);
+
 /**
  * Whether faust-rs's probe renders polyphony as faustwasm does (global
  * allocation date, fade-in, block grid kept): the same faust-rs commit
@@ -139,6 +149,9 @@ function skipOf(args, tolerance) {
     }
     if (!KNOWS_LUFS && args.some((a) => /lufs|lra|true-peak|sample-peak/.test(a))) {
         return `${RUST} predates the BS.1770 descriptors: set FAUSTPROBE_RUST to a newer build`;
+    }
+    if (!KNOWS_ROUGHNESS && args.some((a) => /roughness|sharpness|--describe-spl/.test(a))) {
+        return `${RUST} predates roughness and sharpness: set FAUSTPROBE_RUST to a newer build`;
     }
     return false;
 }

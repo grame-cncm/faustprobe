@@ -49,6 +49,7 @@ export interface Args {
     describe: string | null;
     describeHop: number | null;
     describeFft: number | null;
+    describeSpl: number | null;
     lufsWeights: number[];
     ats: [string, string][];
     notes: string[];
@@ -116,6 +117,7 @@ function defaults(): Args {
         describe: null,
         describeHop: null,
         describeFft: null,
+        describeSpl: null,
         lufsWeights: [],
         ats: [],
         notes: [],
@@ -260,6 +262,7 @@ const VALUED = new Set([
     '--describe',
     '--describe-hop',
     '--describe-fft',
+    '--describe-spl',
     '--lufs-weights',
     '--note',
     '--chord',
@@ -525,6 +528,9 @@ export function parseArgs(argv: string[]): Args {
             case '--describe-fft':
                 a.describeFft = usize(name, v);
                 break;
+            case '--describe-spl':
+                a.describeSpl = float(name, v);
+                break;
             case '--lufs-weights':
                 a.lufsWeights.push(...v.split(',').map((x) => float(name, x)));
                 break;
@@ -612,6 +618,7 @@ export function parseArgs(argv: string[]): Args {
         ['--repeat', '--time'],
         ['--describe-hop', '--describe'],
         ['--describe-fft', '--describe'],
+        ['--describe-spl', '--describe'],
         ['--lufs-weights', '--describe'],
         ['--fold', '--svg'],
         ['--fold-complexity', '--svg'],
@@ -708,10 +715,13 @@ Sweeps and measures:
       --reduce <R>             rms, peak, energy, dc, f0, sfdr or thd
       --f0 <HZ>                Fundamental of sfdr / thd
       --describe <LIST>        loudness, attack, decay[:DB], sustain:A..B, centroid[:A..B],
-                               width[:A..B], lufs, lufs-momentary, lufs-short, lra,
-                               sample-peak, true-peak
+                               width[:A..B], roughness[:A..B] (Daniel & Weber, asper),
+                               sharpness[:A..B] (DIN 45692, acum), lufs, lufs-momentary,
+                               lufs-short, lra, sample-peak, true-peak
       --describe-hop <S>       Envelope frame, seconds [default: 0.01]
       --describe-fft <N>       Transform length of centroid [default: 2048]
+      --describe-spl <DB>      Sound pressure level at which roughness and sharpness hear a
+                               signal of RMS 1 [default: 94]
       --lufs-weights <G,...>   BS.1770 weight of each output
 
 Comparisons:

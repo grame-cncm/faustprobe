@@ -22,6 +22,7 @@ export interface MeasureOptions {
     describe?: string | null;
     describeHop?: number;
     describeFft?: number;
+    describeSpl?: number | null;
     lufsWeights?: number[] | null;
     f0?: number | null;
 }
@@ -45,6 +46,7 @@ export class Measures {
             hopSeconds: options.describeHop ?? 0.01,
             fft: options.describeFft ?? 2048,
             weights: options.lufsWeights && options.lufsWeights.length ? options.lufsWeights : null,
+            spl: options.describeSpl ?? null,
         };
         this.descriptors = options.describe ? parseDescriptors(options.describe) : [];
         if (options.describe) checkDescriptors(this.descriptors, this.settings, outputs, window, sr);

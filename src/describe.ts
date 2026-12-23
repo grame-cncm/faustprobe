@@ -1,13 +1,17 @@
 /**
  * `--describe`: what a render sounds like, as numbers. A port of faust-rs's
  * `probe/describe.rs`: an energy envelope of the mid, its loudest frame,
- * attack, decay, sustain, the spectral centroid, the stereo width, and the
+ * attack, decay, sustain, the spectral centroid, the stereo width, the
+ * roughness of Daniel & Weber (1997), the sharpness of DIN 45692, and the
  * BS.1770 loudness descriptors.
  */
 
 import * as bs1770 from './bs1770.js';
 import { displayF64 } from './number.js';
+import { DEFAULT_SPL, FRAME_SECONDS, frameSamples } from './psychoacoustics.js';
 import { parseRustF64 } from './render.js';
+import { roughness } from './roughness.js';
+import { sharpness } from './sharpness.js';
 import { fft } from './spectrum.js';
 
 export interface DescribeSettings {
@@ -17,9 +21,14 @@ export interface DescribeSettings {
     fft: number;
     /** `--lufs-weights`, one per output; default 1 each. */
     weights: number[] | null;
+    /**
+     * `--describe-spl`: the sound pressure level of an RMS of 1, dB, which
+     * `roughness` and `sharpness` hear the render at; null or absent is 94.
+     */
+    spl?: number | null;
 }
 
-export const DEFAULT_DESCRIBE_SETTINGS: DescribeSettings = { hopSeconds: 0.01, fft: 2048, weights: null };
+export const DEFAULT_DESCRIBE_SETTINGS: DescribeSettings = { hopSeconds: 0.01, fft: 2048, weights: null, spl: null };
 
 /** A stretch of the window, seconds from its first frame. */
 export interface Range {
@@ -34,6 +43,8 @@ export type Descriptor =
     | { kind: 'sustain'; range: Range }
     | { kind: 'centroid'; range: Range | null }
     | { kind: 'width'; range: Range | null }
+    | { kind: 'roughness'; range: Range | null }
+    | { kind: 'sharpness'; range: Range | null }
     | { kind: 'lufs' }
     | { kind: 'lufs-momentary' }
     | { kind: 'lufs-short' }
@@ -52,6 +63,8 @@ export function descriptorName(d: Descriptor): string {
             return `sustain:${rangeText(d.range)}`;
         case 'centroid':
         case 'width':
+        case 'roughness':
+        case 'sharpness':
             return d.range ? `${d.kind}:${rangeText(d.range)}` : d.kind;
         default:
             return d.kind;
@@ -62,8 +75,13 @@ export function isBs1770Loudness(d: Descriptor): boolean {
     return d.kind === 'lufs' || d.kind === 'lufs-momentary' || d.kind === 'lufs-short' || d.kind === 'lra';
 }
 
+/** Whether it depends on the level the render is heard at, which `--describe-spl` sets. */
+function isPsychoacoustic(d: Descriptor): boolean {
+    return d.kind === 'roughness' || d.kind === 'sharpness';
+}
+
 const ACCEPTED =
-    'loudness, attack, decay[:DB], sustain:A..B, centroid[:A..B], width[:A..B], lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak';
+    'loudness, attack, decay[:DB], sustain:A..B, centroid[:A..B], width[:A..B], roughness[:A..B], sharpness[:A..B], lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak';
 
 const PLAIN = ['loudness', 'attack', 'lufs', 'lufs-momentary', 'lufs-short', 'lra', 'sample-peak', 'true-peak'];
 
@@ -107,6 +125,8 @@ function parseDescriptor(item: string): Descriptor {
             return { kind: 'sustain', range: parseRange(item, parameter) };
         case 'centroid':
         case 'width':
+        case 'roughness':
+        case 'sharpness':
             return { kind: name, range: parameter === null ? null : parseRange(item, parameter) };
     }
     throw new Error(`unknown descriptor \`${item}\`; expected ${ACCEPTED}`);
@@ -173,6 +193,12 @@ export function checkDescriptors(
         throw new Error(`--describe-fft ${settings.fft} must be a power of two of at least 8`);
     }
     if (outputs === 0) throw new Error('--describe needs a program with outputs');
+    if (settings.spl != null) {
+        if (!Number.isFinite(settings.spl)) throw new Error(`--describe-spl ${displayF64(settings.spl)} is not a number of dB`);
+        if (!descriptors.some(isPsychoacoustic)) {
+            throw new Error('--describe-spl is the level `roughness` and `sharpness` are heard at; neither is asked');
+        }
+    }
     const duration = window / sr;
     const within = (d: Descriptor, range: Range): [number, number] => {
         const [from, to] = rangeSamples(range, sr);
@@ -217,6 +243,17 @@ export function checkDescriptors(
                 }
                 if (d.range) within(d, d.range);
                 break;
+            case 'roughness':
+            case 'sharpness': {
+                const [from, to] = d.range ? within(d, d.range) : [0, window];
+                const frame = frameSamples(sr);
+                if (to - from < frame) {
+                    throw new Error(
+                        `\`${descriptorName(d)}\` covers ${to - from} samples, fewer than one frame of ${FRAME_SECONDS} s (${frame})`
+                    );
+                }
+                break;
+            }
             default:
                 break;
         }
@@ -382,6 +419,12 @@ export function describe(
                 const [from, to] = d.range ? rangeSamples(d.range, sr) : [0, mid.length];
                 return width(channels[0], channels[1], from, to);
             }
+            case 'roughness':
+            case 'sharpness': {
+                const [from, to] = d.range ? rangeSamples(d.range, sr) : [0, mid.length];
+                const model = d.kind === 'roughness' ? roughness : sharpness;
+                return model(mid.subarray(from, to), sr, settings.spl ?? DEFAULT_SPL);
+            }
             case 'lufs':
                 return bs1770.integrated(power, sr);
             case 'lufs-momentary':
@@ -409,6 +452,10 @@ export function whyNoValue(d: Descriptor, value: number): [string, string] | nul
             return ['NaN', 'its stretch holds no energy above the second bin'];
         case 'width':
             return ['NaN', 'both outputs are silent over its stretch'];
+        case 'roughness':
+            return ['NaN', 'nothing in its stretch is above the threshold of hearing (see --describe-spl)'];
+        case 'sharpness':
+            return ['NaN', 'its stretch has no loudness (see --describe-spl)'];
         case 'lra':
             return ['NaN', 'no 3 s block is above its gates (-70 LUFS, then -20 LU)'];
         default:

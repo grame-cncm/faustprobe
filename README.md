@@ -130,7 +130,8 @@ Lower level, the pieces are exported one by one:
 | `Probe` | one instance: `set`, `reset`, `render(spec, onFrame)`, `collect`, `bargraphs()`, `controls` |
 | `PolyProbe` | N voices + effect, faustwasm's `FaustPolyWebAudioDsp` (`PolyProbe.create`, voices and effect compiled with `{ poly: true }`): `keyOn`, `keyOff`, `setAll`, `render` |
 | `runCli(argv, compiler, io)` | the command over any `CliIO` (stdout, stderr, file access) |
-| `describe`, `parseDescriptors` | loudness, attack, decay, sustain, centroid, width, lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak |
+| `describe`, `parseDescriptors` | loudness, attack, decay, sustain, centroid, width, roughness, sharpness, lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak |
+| `roughness`, `sharpness` | `(signal, sr, spl)`: the roughness of Daniel & Weber (1997), asper, and the sharpness of DIN 45692, acum, of a signal whose RMS of 1 is heard at `spl` dB SPL (below) |
 | `bs1770`, `spectrum`, `freqresp` | K-weighting, gating, true peak; FFT, f0, SFDR, THD; transfer function from an impulse response and the linearity checks |
 | `compare`, `decodeAudio`, `encodeAudio` | sample comparison with tolerances; .wav / .npy / .f64 / .f32 |
 | `Schedule`, `parseNote`, `parseChord`, `parseAt`, `parsePoints` | the scheduled events and sweeps |
@@ -143,7 +144,7 @@ Lower level, the pieces are exported one by one:
 | Controls | `--set`, `--clamp`, `--list-params` (a JSON document with `--format json`), `--at FRAME PATH=VALUE` (sample-accurate) | ported |
 | Bargraphs | `--bargraphs`, the `# bargraph` lines | ported (read after every block, as faust-rs) |
 | Sweeps | `--sweep` (cartesian), `--points FILE`, `--reduce rms\|peak\|energy\|dc\|f0\|sfdr\|thd`, `--f0` | ported |
-| Descriptors | `--describe` (loudness, attack, decay[:DB], sustain:A..B, centroid, width, lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak), `--describe-hop`, `--describe-fft`, `--lufs-weights` | ported |
+| Descriptors | `--describe` (loudness, attack, decay[:DB], sustain:A..B, centroid, width, roughness[:A..B], sharpness[:A..B], lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak), `--describe-hop`, `--describe-fft`, `--describe-spl`, `--lufs-weights` | ported |
 | Frequency response | `--freqresp N[:FMIN:FMAX]`, `--settle`, `--linearity-tolerance`, with the homogeneity / time-invariance / superposition checks | ported, with a second time-invariance check over long shifts (below) |
 | Verification | `--compare`, `--ref`, `--set-a`, `--set-b`, `--tolerance`, `--rel-tolerance`, `--tolerance-db`, `--compare-outputs`, `--check block[=N,..]\|reset\|reinit=SR0[,..]\|width\|all` | ported (`reinit` calls the module's `init` on the instance) |
 | | `--check determinism` | partly: a second compilation (faustwasm's factory cache cleared) rendered by a fresh instance in the same process; faust-rs renders in an independent process |
@@ -163,13 +164,43 @@ Lower level, the pieces are exported one by one:
 | Engine | `--engine`, `--opt-level` | **not portable**: the engine is the host's WebAssembly runtime |
 | Generated code | `--memory-manager`, `--ec`, `--os`, `--table-init`, `--simple-names` | **not portable**: the probe calls `compute` of the standard wasm module only |
 
+## Roughness and sharpness
+
+Two descriptors say how a sound is heard, in the units of psychoacoustics:
+
+- `roughness[:A..B]`, asper: the sensation of beats of about 20 to 250 Hz, too
+  fast to be followed. The definition is the published one of P. Daniel and
+  R. Weber, *Psychoacoustical roughness: implementation of an optimized model*,
+  Acustica united with Acta Acustica 83 (1997) 113-123. One asper is a 1 kHz
+  tone at 60 dB SPL, fully modulated in amplitude at 70 Hz.
+- `sharpness[:A..B]`, acum: how much of the loudness lies high. DIN 45692:2009 on
+  the loudness of ISO 532-1:2017. One acum is a critical band of noise around
+  1 kHz at 60 dB SPL.
+
+Both read frames of 200 ms every 100 ms, and depend on the level the sound is
+heard at: `--describe-spl DB` (`describeSettings: { spl: DB }` in `measure()`) is
+the sound pressure level of an RMS of 1, 94 by default. A stretch shorter than a frame is
+refused; one in which nothing is heard gives `NaN` and a note.
+
+```sh
+$ faustprobe --double --sr 48000 -n 48000 --in zero --sweep fm=4,70,500 --describe roughness,sharpness test/dsp/am.dsp
+fm,roughness,sharpness
+4,0.00013531988983719705,1.0097178294046476
+70,1.000083928122021,1.0007947771326462
+500,0.000384728435458935,0.9992231482519467
+```
+
+The values, their limits (the roughness of a low note depends on the phases of
+its partials) and how they were checked are in faust-rs's user guide of
+faustprobe.
+
 ## Differences from faust-rs's probe
 
-Measured on faust-rs's own snapshot corpus (426 recorded runs, replayed with
+Measured on faust-rs's own snapshot corpus (429 recorded runs, replayed with
 `node tools/snapshots.mjs`, the `provenance` objects left out of both sides)
 and with `npm test`.
 
-- **235 runs identical** byte for byte, **93 identical but for the last digits**
+- **238 runs identical** byte for byte, **93 identical but for the last digits**
   (within faust-rs's own cross-platform tolerance, 1e-9 relative / 1e-12
   absolute).
 - The 98 others:
@@ -328,7 +359,9 @@ not portable. The first two are in faustwasm 0.24.0:
 - `npm test` builds and runs:
   - `test/unit.test.mjs`: number formats, BS.1770 on reference signals (997 Hz
     at 0 dBFS reads -3.01 LUFS; -20 dBFS stereo reads -20 LUFS; loudness range of
-    two levels 10 dB apart), true peak, parsers, audio files, the passes of
+    two levels 10 dB apart), true peak, roughness (the reference tone, steady
+    sines, the measurements of Fastl & Zwicker), sharpness (the 41 sounds of
+    DIN 45692), parsers, audio files, the passes of
     `--repeat` (fastest, median, spread), `--non-finite` and `--repeat` read,
     the segments of `--segment`.
   - `test/freqresp.test.mjs`: the long shifts of the time-invariance check; a
@@ -339,16 +372,18 @@ not portable. The first two are in faustwasm 0.24.0:
     the passes of `--time --repeat` (the reported time is the fastest; the
     samples are those of a render without it), the refusals of `--repeat` and
     `--non-finite`.
-  - `test/rust.test.mjs`: 76 commands run by both probes (oscillators, filters
-    with `--freqresp`, envelopes with `--describe`, LUFS, polyphonic notes and
-    chords, `--eval`, `--non-finite report`, `--list-params --format json`,
-    `--check reinit`, `--tolerance-db`, `--segment`, errors), compared number
-    by number, the `provenance` objects left out.
+  - `test/rust.test.mjs`: 83 commands run by both probes (oscillators, filters
+    with `--freqresp`, envelopes, roughness and sharpness with `--describe`,
+    LUFS, polyphonic notes and chords, `--eval`, `--non-finite report`,
+    `--list-params --format json`, `--check reinit`, `--tolerance-db`,
+    `--segment`, errors), compared number by number, the `provenance` objects
+    left out.
     faust-rs's probe is looked up as `FAUSTPROBE_RUST`, then
     `/usr/local/bin/faustprobe`, then `faustprobe` on the PATH. A build that
     predates the BS.1770 descriptors skips the LUFS cases, one that predates
     `--non-finite`, `--repeat` and the provenance skips theirs, one that
-    predates `--check reinit`, `--tolerance-db` and `--segment` too.
+    predates `--check reinit`, `--tolerance-db` and `--segment` too, and one that
+    predates `roughness`, `sharpness` and `--describe-spl`.
 - `node tools/snapshots.mjs [FAUST_RS_DIR]` replays faust-rs's snapshot corpus
   and sorts the runs (`--show` writes the differing recordings, `--json` writes a
   report).

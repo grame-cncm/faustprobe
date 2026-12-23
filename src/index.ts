@@ -20,6 +20,8 @@ export type { InputMode, RenderStats, ChannelStats } from './render.js';
 export { describe, parseDescriptors, checkDescriptors, descriptorName, DEFAULT_DESCRIBE_SETTINGS } from './describe.js';
 export type { Descriptor, DescribeSettings } from './describe.js';
 export * as bs1770 from './bs1770.js';
+export { roughness } from './roughness.js';
+export { sharpness } from './sharpness.js';
 export * as spectrum from './spectrum.js';
 export * as freqresp from './freqresp.js';
 export { compare, agrees, firstBeyond } from './compare.js';

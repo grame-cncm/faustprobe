@@ -4,7 +4,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { debugF32, debugF64, displayF64, jsonF64, prettyJson, f64 } from '../dist/number.js';
 import * as bs1770 from '../dist/bs1770.js';
-import { describe, parseDescriptors } from '../dist/describe.js';
+import { checkDescriptors, DEFAULT_DESCRIBE_SETTINGS, describe, parseDescriptors } from '../dist/describe.js';
+import { DEFAULT_SPL, NOISE_BANDWIDTH } from '../dist/psychoacoustics.js';
+import { roughness } from '../dist/roughness.js';
+import { acum, bandLevels, filterResponses, sharpness, specificLoudness, weightedMoment } from '../dist/sharpness.js';
 import { parseNote, parseAt, parsePoints } from '../dist/schedule.js';
 import { parseArgs } from '../dist/args.js';
 import { white, parseInput, Segmenter, firstNonFinite } from '../dist/render.js';
@@ -78,6 +81,111 @@ test('true peak exceeds the sample peak of a sine sampled off its crest', () => 
     const [sample, truePeak] = describe([x], sr, parseDescriptors('sample-peak,true-peak'));
     assert.ok(Math.abs(sample - -3.01) < 0.01, `${sample}`);
     assert.ok(truePeak > -0.6 && truePeak < 0.2, `${truePeak}`);
+});
+
+/** `x` brought to `db` dB SPL, an RMS of 1 being 94. */
+function at(x, db) {
+    const rms = Math.sqrt(x.reduce((sum, v) => sum + v * v, 0) / x.length);
+    return x.map((v) => (v * Math.pow(10, (db - DEFAULT_SPL) / 20)) / rms);
+}
+
+/** `seconds` of a tone at `fc`, modulated in amplitude at `fm`, at `db` dB SPL. */
+function am(fc, fm, depth, db, seconds = 0.2, sr = 48000) {
+    const w = (2 * Math.PI) / sr;
+    const x = Float64Array.from({ length: Math.round(seconds * sr) }, (_, i) => Math.sin(fc * w * i) * (1 + depth * Math.sin(fm * w * i)));
+    return at(x, db);
+}
+
+const asper = (x, sr = 48000) => roughness(x, sr, DEFAULT_SPL);
+const within = (value, expected, by, what) => assert.ok(Math.abs(value - expected) <= by, `${what}: ${value} for ${expected}`);
+
+test('roughness: 1 kHz at 60 dB SPL modulated at 70 Hz is one asper at every rate, a steady sine is not rough', () => {
+    for (const sr of [32000, 44100, 48000, 96000]) within(asper(am(1000, 70, 1, 60, 0.2, sr), sr), 1, 0.005, `${sr} Hz`);
+    for (const [hz, db] of [[50, 80], [100, 70], [440, 74], [1003.7, 60], [6000, 90]]) {
+        within(asper(am(hz, 0, 0, db)), 0, 0.005, `${hz} Hz at ${db} dB`);
+    }
+    // slower than 15 Hz the ear follows the beats, much faster it hears three tones
+    for (const fm of [4, 500]) within(asper(am(1000, fm, 1, 60)), 0, 0.005, `modulated at ${fm} Hz`);
+});
+
+test('roughness: the model of Daniel & Weber (1997) follows what was measured', () => {
+    // Fastl & Zwicker, figure 11.2: carrier, modulation, asper measured, and how far the model is
+    for (const [fc, fm, measured, by] of [
+        [125, 40, 0.33, 0.12], [250, 40, 0.48, 0.12], [500, 50, 0.67, 0.12], [1000, 30, 0.43, 0.12], [1000, 50, 0.85, 0.12],
+        [1000, 100, 0.75, 0.12], [8000, 70, 0.44, 0.12], [2000, 70, 0.84, 0.2], [4000, 100, 0.49, 0.2],
+    ]) {
+        within(asper(am(fc, fm, 1, 60)), measured, by, `${fc} Hz modulated at ${fm} Hz`);
+    }
+    // Daniel & Weber, figure 5, at 70 dB: 1.36 m^1.6; the smallest difference heard is 17 %
+    for (const depth of [0.25, 0.5, 1]) within(asper(am(1000, 70, depth, 70)), 1.36 * depth ** 1.6, 0.17, `depth ${depth}`);
+});
+
+test('roughness: a channel moved by rounding alone does not count, and what is not heard is NaN', () => {
+    for (const fm of [4, 30, 70]) {
+        const x = am(1000, fm, 1, 60);
+        const rounded = x.map((v, i) => v * (1 + 1e-14 * ((i * i) % 17)));
+        within(asper(x) / asper(rounded), 1, 1e-8, `${fm} Hz`);
+    }
+    assert.ok(Number.isNaN(asper(new Float64Array(9600))));
+    assert.ok(Number.isNaN(asper(am(1000, 0, 0, -5))), 'under the threshold');
+    assert.ok(Number.isNaN(asper(am(1000, 70, 1, 60, 0.19))), 'shorter than a frame');
+});
+
+/** The bins of a flat band at 1 Hz, for the sounds of DIN 45692: what a long measure of the noise tends to. */
+const flat = { binHz: 1, first: 20, re: new Float64Array(19981), im: new Float64Array(19981) };
+const filters = filterResponses(flat);
+function flatBand(from, to, db) {
+    flat.re.fill(0).fill(Math.sqrt((Math.pow(10, db / 10) * NOISE_BANDWIDTH) / (to - from)), from - 20, to - 20);
+    const specific = specificLoudness(bandLevels(flat, filters));
+    return { sone: specific.total, acum: acum(weightedMoment(specific), specific.total) };
+}
+
+test('sharpness: the 41 sounds of DIN 45692 within 4 %, for the 5 % it allows', () => {
+    // the definition of the sone: 1 at 40 dB, doubled every 10 dB
+    for (const [db, sone] of [[40, 1], [60, 4], [80, 16]]) within(flatBand(1000, 1001, db).sone / sone, 1, 0.05, `${db} dB`);
+    // tables A.2 and A.3: the critical bands from 2 to 23 Bark, then the bands from the centre of each to 10 kHz
+    const edges = [200, 300, 400, 510, 630, 770, 920, 1080, 1270, 1480, 1720, 2000, 2320, 2700, 3150, 3700, 4400, 5300, 6400, 7700, 9500, 12000];
+    const narrow = [0.38, 0.49, 0.6, 0.71, 0.82, 0.93, 1, 1.13, 1.26, 1.35, 1.49, 1.64, 1.78, 2.06, 2.4, 2.82, 3.48, 4.43, 5.52, 6.81, 8.55];
+    const centres = [250, 350, 450, 570, 700, 840, 1000, 1170, 1370, 1600, 1850, 2150, 2500, 2900, 3400, 4000, 4800, 5800, 7000, 8500];
+    const wide = [2.7, 2.74, 2.78, 2.85, 2.91, 2.96, 3.05, 3.12, 3.2, 3.3, 3.42, 3.53, 3.69, 3.89, 4.12, 4.49, 5.04, 5.69, 6.47, 7.46];
+    const sounds = [...narrow.map((acum, i) => [edges[i], edges[i + 1], acum]), ...wide.map((acum, i) => [centres[i], 10000, acum])];
+    assert.equal(sounds.length, 41);
+    for (const [from, to, expected] of sounds) {
+        // brought to 4 sone, as the standard asks
+        let [low, high] = [30, 90];
+        for (let i = 0; i < 12; i++) {
+            const middle = (low + high) / 2;
+            if (flatBand(from, to, middle).sone < 4) low = middle;
+            else high = middle;
+        }
+        within(flatBand(from, to, low).acum / expected, 1, 0.04, `${from} to ${to} Hz`);
+    }
+});
+
+test('sharpness: a 1 kHz tone is one acum at every rate, and the silence after it does not count', () => {
+    for (const sr of [44100, 48000, 96000]) {
+        const x = am(1000, 0, 0, 60, 0.4, sr);
+        const alone = sharpness(x, sr, DEFAULT_SPL);
+        within(alone, 1, 0.02, `${sr} Hz`);
+        const followed = new Float64Array(3 * x.length);
+        followed.set(x);
+        within(sharpness(followed, sr, DEFAULT_SPL) / alone, 1, 0.02, 'then silence');
+        assert.ok(Number.isNaN(sharpness(followed.subarray(2 * x.length), sr, DEFAULT_SPL)));
+    }
+});
+
+test('--describe-spl is the level roughness and sharpness are heard at', () => {
+    const list = parseDescriptors('roughness,sharpness:0.1..0.4');
+    const x = am(1000, 70, 1, 60, 0.4);
+    const reference = describe([x], 48000, list);
+    const spl80 = { ...DEFAULT_DESCRIBE_SETTINGS, spl: 80 };
+    describe([at(x, 74)], 48000, list, spl80).forEach((v, i) => within(v, reference[i], 1e-9, `descriptor ${i}`));
+    const check = (text, frames, settings = DEFAULT_DESCRIBE_SETTINGS) => () => checkDescriptors(parseDescriptors(text), settings, 1, frames, 48000);
+    check('roughness,sharpness:0..0.2', 9600, spl80)();
+    assert.throws(check('roughness', 9599), /`roughness` covers 9599 samples, fewer than one frame of 0\.2 s \(9600\)/);
+    assert.throws(check('sharpness:0.1..0.2', 9600), /`sharpness:0\.1\.\.0\.2` covers 4800 samples/);
+    assert.throws(check('loudness', 9600, spl80), /neither is asked/);
+    assert.throws(check('roughness', 9600, { ...spl80, spl: NaN }), /--describe-spl NaN is not a number of dB/);
 });
 
 test('white noise is SplitMix64 of (seed, channel, frame), as in faust-rs', () => {

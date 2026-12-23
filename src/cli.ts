@@ -326,6 +326,7 @@ class Cli {
                 describe: a.describe,
                 describeHop: a.describeHop ?? undefined,
                 describeFft: a.describeFft ?? undefined,
+                describeSpl: a.describeSpl,
                 lufsWeights: a.lufsWeights,
                 f0: a.f0,
             },

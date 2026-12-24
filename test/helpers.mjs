@@ -1,7 +1,7 @@
 // Shared by the tests: runs this port in-process and faust-rs's faustprobe as
 // a process, and compares two outputs number by number.
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,6 +27,17 @@ export async function ts(args) {
     const io = { ...nodeIO(), stdout: (l) => out.push(l + '\n'), stderr: (l) => err.push(l + '\n') };
     const status = await runCli(args, compiler, io);
     return { status, stdout: out.join(''), stderr: err.join('') };
+}
+
+/** The command itself, a process whose outputs are pipes: for `--timeout`, which ends it. */
+export function command(args) {
+    return new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, [path.join(ROOT, 'bin', 'faustprobe.js'), ...args], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+        const out = { stdout: '', stderr: '' };
+        for (const stream of ['stdout', 'stderr']) child[stream].setEncoding('utf8').on('data', (text) => (out[stream] += text));
+        child.on('error', reject);
+        child.on('close', (status) => resolve({ status, ...out }));
+    });
 }
 
 export function rust(args) {

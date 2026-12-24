@@ -10,6 +10,8 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { runCli } from '../dist/cli.js';
 import { createNodeCompiler, nodeIO } from '../dist/node/index.js';
 
@@ -32,6 +34,8 @@ if (!faustRsDir) {
 const faustRs = path.resolve(faustRsDir);
 const crate = path.join(faustRs, 'crates/cranelift-ffi');
 const expectedDir = path.join(crate, 'tests/output/expected');
+
+const command = fileURLToPath(new URL('../bin/faustprobe.js', import.meta.url));
 
 const TMP = '<TMP>';
 const CRATE = '<CRATE>';
@@ -173,7 +177,13 @@ for (const file of files) {
     const io = { ...nodeIO(), stdout: (l) => out.push(l + '\n'), stderr: (l) => err.push(l + '\n') };
     let status;
     try {
-        status = await runCli(args, compiler, io);
+        if (given.includes('--timeout')) {
+            // the command itself, the only one that can stop a compilation
+            const run = spawnSync(process.execPath, [command, ...args], { encoding: 'utf8' });
+            status = run.status;
+            out.push(run.stdout);
+            err.push(run.stderr);
+        } else status = await runCli(args, compiler, io);
     } catch (e) {
         status = 'crash';
         err.push(`CRASH ${e.stack}\n`);

@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { RUST, ts, rust, close } from './helpers.mjs';
+import { RUST, command, ts, rust, close } from './helpers.mjs';
 
 const d = (f) => `test/dsp/${f}`;
 process.chdir(new URL('..', import.meta.url).pathname);
@@ -149,6 +149,15 @@ const CASES = [
     ['--segment refuses --format ir', ['--segment', '1', '--format', 'ir', d('osc.dsp')], { rel: 0, step4: true }],
     ['--segment refuses --nvoices', ['--segment', '1', '--nvoices', '2', d('synth.dsp')], { rel: 0, step4: true }],
     ['--protocol impulse-test refuses --segment', ['--protocol', 'impulse-test', '--segment', '1', d('osc.dsp')], { rel: 0, step4: true }],
+    ['--timeout, an endless evaluation', ['--timeout', '1', d('endless.dsp')], { rel: 0, timeout: true }],
+    ['-timeout, an endless propagation', ['-timeout', '1', d('endless_propagation.dsp')], { rel: 0, timeout: true }],
+    ['--timeout, the OTHER of --compare', ['--timeout', '1', '--compare', d('endless.dsp'), d('osc.dsp')], { rel: 0, timeout: true }],
+    ['--timeout, --effect', ['--timeout', '1', '--nvoices', '1', '--effect', d('endless.dsp'), d('thru.dsp')], { rel: 0, timeout: true }],
+    ['--timeout, an inline effect', ['--timeout', '1', '--nvoices', '1', d('endless_effect.dsp')], { rel: 0, timeout: true }],
+    ['--timeout, --eval', ['--timeout', '1', '--eval', 'process', '--eval', '_', d('endless.dsp')], { rel: 0, timeout: true }],
+    ['--timeout, --svg', ['--timeout', '1', '--svg', 'never-written', d('endless.dsp')], { rel: 0, timeout: true }],
+    ['--timeout not reached', ['--timeout', '100', '--double', '-n', '64', d('osc.dsp')], { rel: 1e-12, abs: 1e-14, timeout: true }],
+    ['--timeout 0', ['--timeout', '0', '--double', '-n', '64', d('osc.dsp')], { rel: 1e-12, abs: 1e-14, timeout: true }],
 ];
 
 /** Whether faust-rs's probe knows the BS.1770 descriptors (from 0.9.8's later builds). */
@@ -185,8 +194,14 @@ const KNOWS_REPORT = RUST !== null && rust(['--non-finite', 'report', '-n', '1',
 /** Whether faust-rs's probe has step 4 of the audit: --check reinit, --tolerance-db, --segment. */
 const KNOWS_STEP4 = RUST !== null && rust(['-n', '1', '--quiet', '--segment', '1', d('osc.dsp')]).status === 0;
 
+/** Whether faust-rs's probe knows --timeout (after 0.10.0). */
+const KNOWS_TIMEOUT = RUST !== null && rust(['-n', '1', '--quiet', '--timeout', '0', d('osc.dsp')]).status === 0;
+
 function skipOf(args, tolerance) {
     if (!RUST) return 'faust-rs faustprobe is not installed';
+    if (!KNOWS_TIMEOUT && tolerance.timeout) {
+        return `${RUST} predates --timeout: set FAUSTPROBE_RUST to a newer build`;
+    }
     if (!KNOWS_STEP4 && tolerance.step4) {
         return `${RUST} predates --check reinit, --tolerance-db and --segment: set FAUSTPROBE_RUST to a newer build`;
     }
@@ -217,7 +232,7 @@ function skipOf(args, tolerance) {
 for (const [name, args, tolerance] of CASES) {
     test(name, { skip: skipOf(args, tolerance) }, async () => {
         const want = rust(args);
-        const got = await ts(args);
+        const got = await (tolerance.timeout ? command(args) : ts(args));
         assert.equal(got.status, want.status, `exit status\n--- faust-rs stderr\n${want.stderr}\n--- port stderr\n${got.stderr}`);
         for (const stream of ['stdout', 'stderr']) {
             const c = close(want[stream], got[stream], tolerance);

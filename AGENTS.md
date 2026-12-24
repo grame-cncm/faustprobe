@@ -40,6 +40,9 @@ libfaust and the LLVM JIT) and this one.
   goes through `CliIO`.
 - `src/node/`: the Node entry point (`@grame/faustprobe/node`): loads libfaust
   from the faustwasm package, real file system, `main()` for the command.
+  Under `--timeout`, `main()` runs the command in a worker thread (`worker.ts`)
+  and holds the timer itself (`timeout.ts`): libfaust blocks its thread, and a
+  worker cannot end the process. `CliIO.watchCompilation` is the seam.
 - `bin/faustprobe.js`: the command; runs `dist/node/cli.js`.
 - `src/cli.ts`: every mode of the command (`runCli(argv, compiler, io)`).
 - `src/args.ts`: option parsing, `HELP`, `NOT_PORTABLE` (options refused with
@@ -69,6 +72,8 @@ npm test        # build + node --test test/*.test.mjs
   noise, vibrato and tremolo made to be known, the stretches of
   `--describe-every`, parsers, audio files.
 - `test/freqresp.test.mjs`: the long-shift time-invariance check.
+- `test/timeout.test.mjs`: `--timeout`, by the command run as a process (the
+  other tests run `runCli` in-process, where it is refused).
 - `test/rust.test.mjs`: the same commands run by this port and by faust-rs's
   probe (`FAUSTPROBE_RUST`, else `/usr/local/bin/faustprobe`, else `PATH`),
   compared number by number with a per-case tolerance. Skipped when faust-rs's

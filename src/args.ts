@@ -12,6 +12,8 @@ export interface Args {
     file: string | null;
     evals: string[];
     importDirs: string[];
+    /** `--timeout SECONDS`: the limit of each compilation, 0 for none. */
+    timeout: number;
     sr: number;
     block: number;
     render: number;
@@ -87,6 +89,7 @@ function defaults(): Args {
         file: null,
         evals: [],
         importDirs: [],
+        timeout: 0,
         sr: 44100,
         block: 64,
         render: 15000,
@@ -203,6 +206,7 @@ const LEGACY: Record<string, string> = {
     '-sn': '--simple-names',
     '-bra-tape': '--bra-tape',
     '-table-init': '--table-init',
+    '-timeout': '--timeout',
     '--import-dir': '-I',
     '--render': '-n',
     '--version': '-v',
@@ -239,6 +243,7 @@ const VALUED = new Set([
     '-I',
     '--engine',
     '--opt-level',
+    '--timeout',
     '--sr',
     '--block',
     '-n',
@@ -438,6 +443,9 @@ export function parseArgs(argv: string[]): Args {
                 break;
             case '-I':
                 a.importDirs.push(v);
+                break;
+            case '--timeout':
+                a.timeout = usize('--timeout <SECONDS>', v);
                 break;
             case '--sr':
                 a.sr = usize(name, v);
@@ -689,6 +697,11 @@ Program:
       --double / --single      Internal precision (default single, as faust-rs)
       --mcd N, --dlt N, --check-table 0|1, --ftz 0|1|2, --vec, --vs N, --lv 0|1,
       --scheduling-strategy N  Compiler options, passed to libfaust
+      --timeout <SECONDS>      Maximum compilation time; 0, the default, for no limit. Beyond
+                               it the command fails as on any compile error, with exit
+                               status 1. Each program compiled has the whole limit (FILE,
+                               the OTHER of --compare, an effect, the second compilation of
+                               a --check), and the renders have none
   -v, --version                Print the version of the probe and of libfaust; with
                                --format json, the provenance document
 

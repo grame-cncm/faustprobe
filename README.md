@@ -64,6 +64,7 @@ faustprobe -v --format json                                 # the provenance alo
 faustprobe --quiet -n 44100 --sr 48000 --check reinit=192000 filt.dsp  # init(48000) after a run at 192 kHz
 faustprobe --double --quiet --ref old.f64 --tolerance-db -60 filt.dsp  # within 1e-3 of the reference's peak
 faustprobe --quiet -n 441000 --segment 1 --non-finite report filt.dsp  # statistics of each second
+faustprobe --quiet --timeout 60 big.dsp                     # an error if it compiles for more than a minute
 ```
 
 `faustprobe --help` lists every option. Exit status: 0, 1 on an error (the
@@ -83,6 +84,32 @@ or the package files differed from it), `engine` (`"wasm"`) and `libfaust`
 (the version faustwasm reports). `commit` and `modified` are `null` for a
 build made outside a checkout, an install from npm included. `-v --format
 json` prints the provenance alone.
+
+### A compilation that does not end: `--timeout`
+
+A recursion that ends only after an exponential number of calls is compiled for
+ever. `--timeout SECONDS` (or `-timeout`), in whole seconds, limits the
+compilation: beyond it the command fails as on any program that does not
+compile, with exit status 1 and nothing on stdout.
+
+```text
+$ faustprobe --timeout 1 test/dsp/endless.dsp
+error [FRS-COMP-0008] compilation timeout (1s limit exceeded)
+  = note: program: `test/dsp/endless.dsp`
+  = help: raise `--timeout`, or set it to 0 to disable it; a recursion whose argument never becomes a constant can also run until the limit
+```
+
+- Only compilations are limited, never a render, nor the loading of libfaust.
+- Each program has the whole limit: FILE, the OTHER of `--compare`, an effect,
+  the second compilation of a `--check`, the small program that counts the
+  outputs of several `--eval`. The note names the one that exceeded it.
+- The default is 0, no limit: a large program that takes minutes to compile is
+  no error. Give one in a script or to an agent.
+- It is an option of the command. libfaust blocks the thread it compiles on, so
+  with a limit `main()` runs the command in a worker thread and ends it from the
+  main one. `runCli`, `runInMemory` and a browser run libfaust on the thread
+  that calls them, and refuse `--timeout` other than 0, unless the `CliIO` given
+  to `runCli` has a `watchCompilation` that can stop the run.
 
 ## Library
 
@@ -160,6 +187,7 @@ Lower level, the pieces are exported one by one:
 | Output | `--out FILE.npy\|.wav\|.f64\|.f32` | ported |
 | Polyphony | `--nvoices`, `--note`, `--chord`, `--effect`, `--voice-stop-level`, the program's own `effect` | ported: faustwasm's polyphonic DSP renders them (below) |
 | Programs | `--eval EXPR` (repeatable), `-I`, `--process-name` / `-pn` | ported |
+| Time limit | `--timeout SECONDS` / `-timeout` | ported in the command (above); without the JSON report, as `--error-format json` is not |
 | Protocol | `--protocol impulse-test` | ported (with faust-rs's soundfile fixture) |
 | Provenance | the `provenance` object of the JSON documents, `-v --format json` | ported: `engine` is `"wasm"`, `libfaust` faustwasm's version |
 | Cost | `--time`, `--repeat N` | ported, but it times the WebAssembly engine of the host, not the Cranelift JIT: the numbers are not comparable with faust-rs's |
@@ -275,14 +303,14 @@ A pitch near 0 cents is the logarithm of a ratio near 1: it moves by up to 5e-12
 cents with the last digits of the samples. So does the level of a band that holds
 nothing but rounding: by 4e-7 dB at -233 dB.
 
-Measured on faust-rs's own snapshot corpus (470 recorded runs, replayed with
+Measured on faust-rs's own snapshot corpus (474 recorded runs, replayed with
 `node tools/snapshots.mjs`, the `provenance` objects left out of both sides)
 and with `npm test`.
 
-- **264 runs identical** byte for byte, **108 identical but for the last digits**
+- **267 runs identical** byte for byte, **108 identical but for the last digits**
   (within faust-rs's own cross-platform tolerance, 1e-9 relative / 1e-12
   absolute).
-- The 98 others:
+- The 99 others:
   - 44 `--train` / `--fd-check` runs: not portable.
   - 16 programs that use the `upsampling` / `downsampling` primitives, which
     are faust-rs extensions libfaust 2.95.5 does not have.
@@ -301,6 +329,7 @@ and with `npm test`.
   - 11 runs where clap's text differs: `--help`, `--version`, the `Usage:` line of
     a usage error, the "did you mean" tip.
   - 1 run with `--engine llvm` (`-v --format json`): not portable.
+  - 1 `--timeout` run with `--error-format json`, which is refused.
   - 1 polyphonic render whose effect has more outputs than the voices
     (`poly_widen.dsp`): faustwasm stops on an out-of-bounds memory access.
 - `--svg` with `--non-finite` or `--repeat` is refused with exit status 1, as
@@ -455,12 +484,16 @@ not portable. The first two are in faustwasm 0.24.0:
     `--non-finite` and the descriptors of bands, clicks, noise and modulations;
     and `measure()` with `describePitch` and `describeEvery`,
     against the command.
-  - `test/rust.test.mjs`: 129 commands run by both probes (oscillators, filters
+  - `test/timeout.test.mjs`: `--timeout`, on programs that do not end
+    (`test/dsp/endless*.dsp`): each program of a command is stopped, in the
+    evaluation or after it, with the whole report in a pipe; a render longer than
+    the limit is not; a run within its limit is the run without the option.
+  - `test/rust.test.mjs`: 138 commands run by both probes (oscillators, filters
     with `--freqresp`, envelopes, roughness, sharpness, pitch, bands,
     decays, clicks, noise, vibrato and tremolo with `--describe`, `--describe-every`,
     LUFS, polyphonic notes and chords, `--eval`, `--non-finite report`,
     `--list-params --format json`, `--check reinit`, `--tolerance-db`,
-    `--segment`, errors), compared number by number, the `provenance` objects
+    `--segment`, `--timeout`, errors), compared number by number, the `provenance` objects
     left out.
     faust-rs's probe is looked up as `FAUSTPROBE_RUST`, then
     `/usr/local/bin/faustprobe`, then `faustprobe` on the PATH. A build that
@@ -469,7 +502,7 @@ not portable. The first two are in faustwasm 0.24.0:
     predates `--check reinit`, `--tolerance-db` and `--segment` too, and one that
     predates `roughness`, `sharpness` and `--describe-spl`, `pitch`, `clarity`,
     `--describe-pitch` and `--describe-every`, or `band`, `t60`, `click`, `noise`,
-    `vibrato` and `tremolo`.
+    `vibrato` and `tremolo`, or `--timeout`.
 - `node tools/snapshots.mjs [FAUST_RS_DIR]` replays faust-rs's snapshot corpus
   and sorts the runs (`--show` writes the differing recordings, `--json` writes a
   report).

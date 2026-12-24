@@ -89,6 +89,14 @@ export interface CliIO {
      * virtual file system (the identity when they are already there).
      */
     importDirs(compiler: ProbeCompiler, hostDirs: string[]): string[];
+    /**
+     * `--timeout`: watches a compilation that starts, until the function it
+     * returns is called. Past `seconds` the host stops the run, wherever
+     * libfaust is, writes `report` on stderr and exits with status 1. libfaust
+     * blocks the thread it runs on, so only a host that runs the command in
+     * another one can: the others leave it out, and `--timeout` is refused.
+     */
+    watchCompilation?(seconds: number, report: string): () => void;
 }
 
 /** Runs the command; returns its exit status (0, 1 on any error, 2 on a usage error). */
@@ -115,6 +123,12 @@ export async function runCli(argv: string[], compiler: ProbeCompiler, io: CliIO)
     if (args.version) {
         io.stdout(`faustprobe ${VERSION} (TypeScript, on libfaust ${compiler.version()} through faustwasm)`);
         return 0;
+    }
+    if (args.timeout > 0 && !io.watchCompilation) {
+        io.stderr(
+            'faustprobe: --timeout needs a host that can stop a compilation: the faustprobe command does, `runCli` on the thread that calls it cannot'
+        );
+        return 1;
     }
     try {
         await new Cli(args, compiler, io).run();
@@ -143,6 +157,15 @@ function provenance(compiler: ProbeCompiler): Json {
         modified: COMMIT === null ? null : MODIFIED,
         version: VERSION,
     };
+}
+
+/** What faust-rs prints when the compilation of `program` is over its limit. */
+function timeoutReport(seconds: number, program: string): string {
+    return [
+        `error [FRS-COMP-0008] compilation timeout (${seconds}s limit exceeded)`,
+        `  = note: program: \`${program}\``,
+        '  = help: raise `--timeout`, or set it to 0 to disable it; a recursion whose argument never becomes a constant can also run until the limit',
+    ].join('\n');
 }
 
 /** A compile failure: printed as libfaust wrote it, without the `faustprobe:` prefix. */
@@ -210,6 +233,17 @@ class Cli {
         return new NumberFormat(this.args.precision === null ? { kind: 'roundtrip' } : parsePrecision(this.args.precision), this.args.double);
     }
 
+    /** Does `work`, a compilation of `program`, within the limit of `--timeout`. */
+    private async limited<T>(program: string, work: () => T | Promise<T>): Promise<T> {
+        const { timeout } = this.args;
+        const compiled = timeout > 0 ? this.io.watchCompilation?.(timeout, timeoutReport(timeout, program)) : undefined;
+        try {
+            return await work();
+        } finally {
+            compiled?.();
+        }
+    }
+
     /** Compiles a file (or the `--eval` program over it) in a width. */
     async compileFile(path: string, double: boolean, evals: string[] = [], extra = compilerArgs(this.args), poly = false): Promise<Compiled> {
         let code: string;
@@ -225,7 +259,7 @@ class Cli {
         const evalProgram = evals.length ? new EvalProgram(code, evals) : null;
         const source = evalProgram ? evalProgram.source() : code;
         try {
-            const factory = await this.compiler.compile(name, source, { double, importDirs, args: extra, poly });
+            const factory = await this.limited(path, () => this.compiler.compile(name, source, { double, importDirs, args: extra, poly }));
             return { factory, eval: evalProgram, seconds: factory.compileSeconds };
         } catch (e) {
             let text = (e as Error).message.trim();
@@ -244,7 +278,9 @@ class Cli {
         const importDirs = this.io.importDirs(this.compiler, [dirOf(path), ...this.args.importDirs]);
         let factory: Factory;
         try {
-            factory = await this.compiler.compile(stem(path), ev.aritySource(), { double: true, importDirs, args: compilerArgs(this.args) });
+            factory = await this.limited(path, () =>
+                this.compiler.compile(stem(path), ev.aritySource(), { double: true, importDirs, args: compilerArgs(this.args) })
+            );
         } catch (e) {
             throw new CompileError(ev.explain(stem(path), (e as Error).message.trim()));
         }
@@ -1484,7 +1520,8 @@ class Cli {
             const importDirs = this.io.importDirs(this.compiler, [dirOf(a.file!), ...a.importDirs]);
             const tryCompile = async (code: string) => {
                 try {
-                    return await this.compiler.compile('faustprobe-effect', code, { double: a.double, importDirs, poly: true });
+                    const name = 'faustprobe-effect';
+                    return await this.limited(name, () => this.compiler.compile(name, code, { double: a.double, importDirs, poly: true }));
                 } catch {
                     return null;
                 }
@@ -1574,7 +1611,7 @@ class Cli {
         const { FaustSvgDiagrams } = await import('@grame/faustwasm/dist/esm/index.js');
         let svgs: Record<string, string>;
         try {
-            svgs = new FaustSvgDiagrams(this.compiler.compiler).from(name, ev ? ev.source() : code, options);
+            svgs = await this.limited(path, () => new FaustSvgDiagrams(this.compiler.compiler).from(name, ev ? ev.source() : code, options));
         } catch (e) {
             throw new CompileError((e as Error).message.trim() || `cannot draw ${path}`);
         }

@@ -25,6 +25,9 @@ const CASES = [
     ['osc --sweep --reduce f0', ['--double', '-n', '8192', '--skip', '1024', '--sweep', 'freq=110,440,1760', '--reduce', 'f0', d('osc.dsp')], { rel: 1e-9 }],
     ['osc --reduce sfdr', ['--double', '-n', '8192', '--quiet', '--reduce', 'sfdr', d('osc.dsp')], { rel: 1e-6 }],
     ['osc --points', ['--double', '-n', '2048', '--points', d('points.csv'), d('osc.dsp')], { rel: 1e-9 }],
+    ['a table written by the point before', ['--double', '-n', '400', '--in', 'white:1', '--points', d('table_points.csv'), '--reduce', 'rms', d('table.dsp')], { rel: 1e-12, table: true }],
+    ['a table written by the point before, --nvoices', ['--double', '--nvoices', '2', '--note', '60@0', '-n', '400', '--in', 'white:1', '--points', d('table_points.csv'), '--reduce', 'rms', d('table.dsp')], { rel: 1e-12, table: true }],
+    ['--check reset, a written table', ['--double', '--quiet', '-n', '400', '--in', 'white:1', '--check', 'reset', d('table.dsp')], { rel: 1e-12, table: true }],
     ['osc --format json', ['--double', '-n', '512', '--format', 'json', '--set', 'gain=0.25', d('osc.dsp')], { rel: 1e-9 }],
     ['filt --list-params, single', ['--list-params', d('filt.dsp')], { rel: 0 }],
     ['filt --freqresp', ['--double', '-n', '4096', '--freqresp', '24:20:10000', d('filt.dsp')], { rel: 1e-9, abs: 1e-9 }],
@@ -197,8 +200,14 @@ const KNOWS_STEP4 = RUST !== null && rust(['-n', '1', '--quiet', '--segment', '1
 /** Whether faust-rs's probe knows --timeout (after 0.10.0). */
 const KNOWS_TIMEOUT = RUST !== null && rust(['-n', '1', '--quiet', '--timeout', '0', d('osc.dsp')]).status === 0;
 
+/** Whether faust-rs's probe fills the `rwtable`s again at a reset (after 0.10.0). */
+const REFILLS_TABLES = RUST !== null && rust(['--quiet', '-n', '400', '--in', 'white:1', '--check', 'reset', d('table.dsp')]).status === 0;
+
 function skipOf(args, tolerance) {
     if (!RUST) return 'faust-rs faustprobe is not installed';
+    if (!REFILLS_TABLES && tolerance.table) {
+        return `${RUST} leaves the rwtables as the last render wrote them: set FAUSTPROBE_RUST to a newer build`;
+    }
     if (!KNOWS_TIMEOUT && tolerance.timeout) {
         return `${RUST} predates --timeout: set FAUSTPROBE_RUST to a newer build`;
     }

@@ -110,6 +110,21 @@ test('the descriptors of bands, clicks, noise and modulations are refused where 
     }
 });
 
+test('a point does not read the rwtable the one before it wrote', async () => {
+    for (const more of [[], ['--nvoices', '2', '--note', '60@0']]) {
+        const args = ['--double', '--quiet', '-n', '400', '--in', 'white:1', '--reduce', 'rms', ...more];
+        const swept = await ts([...args, '--points', d('table_points.csv'), d('table.dsp')]);
+        assert.equal(swept.status, 0, swept.stderr);
+        const rows = swept.stdout.trim().split('\n');
+        assert.equal(rows.length, 3);
+        assert.equal(rows[2], rows[0]);
+        const alone = await ts([...args, '--sweep', 'delay=200', d('table.dsp')]);
+        assert.equal(rows[1], alone.stdout.trim());
+    }
+    const checked = await ts(['--double', '--quiet', '-n', '400', '--in', 'white:1', '--check', 'reset', d('table.dsp')]);
+    assert.equal(checked.status, 0, checked.stderr);
+});
+
 test('measure() follows the descriptors in time and compares the pitch asked, as the command', async () => {
     const compiler = await createNodeCompiler();
     const code = fs.readFileSync(d('note.dsp'), 'utf8');

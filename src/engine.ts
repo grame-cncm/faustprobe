@@ -217,10 +217,14 @@ export class Probe {
         return this.rate;
     }
 
-    /** Clears the state and puts every control back to its initial value. */
+    /**
+     * Clears the state, puts every control back to its initial value and every
+     * `rwtable` back to its initial content: `instanceClear` alone leaves the
+     * tables as the last render wrote them, a program fills them in
+     * `instanceConstants`.
+     */
     reset(): void {
-        this.api.instanceResetUserInterface(0);
-        this.api.instanceClear(0);
+        this.api.instanceInit(0, this.rate);
     }
 
     /**
@@ -463,11 +467,14 @@ export class PolyProbe {
         return this.dsp.getNumActiveVoices();
     }
 
-    /** Clears every voice and the effect, puts the controls back to their initial values; every voice is free again. */
+    /**
+     * Clears every voice and the effect, puts the controls back to their
+     * initial values and the `rwtable`s to their initial content (see
+     * `Probe.reset`); every voice is free again.
+     */
     reset(): void {
         this.dsp.allNotesOff(true);
-        this.dsp.instanceClear();
-        this.dsp.instanceResetUserInterface();
+        this.dsp.instanceInit();
     }
 
     /** Where `query` lands (every voice, the effect, or both), and the value each write applies. */

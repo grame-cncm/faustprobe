@@ -483,12 +483,13 @@ not portable. The first two are in faustwasm 0.24.0:
     samples are those of a render without it), the refusals of `--repeat`,
     `--non-finite` and the descriptors of bands, clicks, noise and modulations;
     and `measure()` with `describePitch` and `describeEvery`,
-    against the command.
+    against the command; a point of a sweep that does not read the `rwtable`
+    the one before it wrote (`test/dsp/table.dsp`).
   - `test/timeout.test.mjs`: `--timeout`, on programs that do not end
     (`test/dsp/endless*.dsp`): each program of a command is stopped, in the
     evaluation or after it, with the whole report in a pipe; a render longer than
     the limit is not; a run within its limit is the run without the option.
-  - `test/rust.test.mjs`: 138 commands run by both probes (oscillators, filters
+  - `test/rust.test.mjs`: 141 commands run by both probes (oscillators, filters
     with `--freqresp`, envelopes, roughness, sharpness, pitch, bands,
     decays, clicks, noise, vibrato and tremolo with `--describe`, `--describe-every`,
     LUFS, polyphonic notes and chords, `--eval`, `--non-finite report`,
@@ -499,7 +500,8 @@ not portable. The first two are in faustwasm 0.24.0:
     `/usr/local/bin/faustprobe`, then `faustprobe` on the PATH. A build that
     predates the BS.1770 descriptors skips the LUFS cases, one that predates
     `--non-finite`, `--repeat` and the provenance skips theirs, one that
-    predates `--check reinit`, `--tolerance-db` and `--segment` too, and one that
+    predates `--check reinit`, `--tolerance-db` and `--segment` too, one that leaves
+    the `rwtable`s as the last render wrote them too, and one that
     predates `roughness`, `sharpness` and `--describe-spl`, `pitch`, `clarity`,
     `--describe-pitch` and `--describe-every`, or `band`, `t60`, `click`, `noise`,
     `vibrato` and `tremolo`, or `--timeout`.

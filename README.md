@@ -16,7 +16,7 @@ mostly work with the other.
   browser.
 - **CLI**: `faustprobe`, on Node ≥ 18.
 
-Status: prototype (0.4.0).
+Status: prototype (0.5.0).
 
 ## Install
 

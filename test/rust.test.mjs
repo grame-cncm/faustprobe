@@ -17,6 +17,8 @@ import { RUST, command, ts, rust, close } from './helpers.mjs';
 const d = (f) => `test/dsp/${f}`;
 process.chdir(new URL('..', import.meta.url).pathname);
 
+const KNOBS = ['--double', '-n', '8', '--in', 'dc', '--compare', d('knobs_latch.dsp')];
+
 /** [name, args, tolerance]: rel and abs gaps accepted on every number. */
 const CASES = [
     ['osc dump, double', ['--double', '-n', '64', d('osc.dsp')], { rel: 1e-12, abs: 1e-14 }],
@@ -137,10 +139,22 @@ const CASES = [
     ['--check reinit=0', ['--check', 'reinit=0', d('osc.dsp')], { rel: 0, step4: true }],
     ['--check reinit=x', ['--check', 'reinit=44100,x', d('osc.dsp')], { rel: 0, step4: true }],
     ['--check unknown', ['--check', 'nothing', d('osc.dsp')], { rel: 0, step4: true }],
-    ['--tolerance-db within', ['--double', '--quiet', '-n', '64', '--compare', d('osc.dsp'), '--set-b', 'gain=0.5005', '--tolerance-db', '-60', d('osc.dsp')], { rel: 1e-12, abs: 1e-14, step4: true }],
-    ['--tolerance-db beyond', ['--double', '--quiet', '-n', '64', '--compare', d('osc.dsp'), '--set-b', 'gain=0.5006', '--tolerance-db=-60', d('osc.dsp')], { rel: 1e-12, abs: 1e-14, step4: true }],
-    ['--tolerance-db JSON', ['--double', '-n', '64', '--format', 'json', '--compare', d('osc.dsp'), '--set-b', 'gain=0.5006', '--tolerance-db', '-60', d('osc.dsp')], { rel: 1e-12, abs: 1e-14, step4: true }],
-    ['--tolerance-db identical', ['--double', '--quiet', '-n', '64', '--compare', d('osc.dsp'), '--tolerance-db', '-120', '--format', 'json', d('osc.dsp')], { rel: 0, step4: true }],
+    // --compare at the points of a sweep, --random, --change-at, rms_db
+    ['--compare --sweep', [...KNOBS, '--sweep', 'pan=0,1', '--sweep', 'gain=0.2,0.8', d('knobs.dsp')], { rel: 1e-12, points: true }],
+    ['--compare --sweep, within -25 dB', [...KNOBS, '--tolerance-db', '-25', '--sweep', 'pan=0,1', d('knobs.dsp')], { rel: 1e-12, points: true }],
+    ['--compare --points --reduce, one output', [...KNOBS, '--compare-outputs', '1', '--points', d('knobs_points.csv'), '--reduce', 'peak', d('knobs.dsp')], { rel: 1e-12, points: true }],
+    ['--compare --random --change-at', [...KNOBS, '--random', '6:2', '--change-at', '4', '--set-a', 'mute=0', d('knobs.dsp')], { rel: 1e-12, points: true }],
+    ['--compare --sweep --change-at, JSON', [...KNOBS, '--format', 'json', '--sweep', 'gain=0.2,0.8', '--change-at', '4', d('knobs.dsp')], { rel: 1e-12, points: true }],
+    ['--compare --sweep, a NaN of the second program', ['--double', '-n', '8', '--compare', d('nan_sqrt.dsp'), '--set-b', 'g=1', '--sweep', 'h=0.5,1', d('nan_sqrt.dsp')], { rel: 0, points: true }],
+    ['--random', ['--double', '-n', '64', '--in', 'dc', '--random', '40:18446744073709551615', '--reduce', 'rms', d('filt.dsp')], { rel: 1e-9, points: true }],
+    ['--random, nothing to draw', ['--random', '3', '--set', 'freq=440', '--set', 'gain=1', d('osc.dsp')], { rel: 0, points: true }],
+    ['--random, no point', ['--random', '0', d('osc.dsp')], { rel: 0, points: true }],
+    ['--change-at, a NaN at the change', ['--double', '--quiet', '-n', '64', '--in', 'dc', '--sweep', 'g=0,1', '--change-at', '20', d('nan_sqrt.dsp')], { rel: 0, points: true }],
+    ['--change-at beyond the render', ['-n', '8', '--change-at', '8', '--sweep', 'gain=0.2,0.3', d('osc.dsp')], { rel: 0, points: true }],
+    ['--tolerance-db within', ['--double', '--quiet', '-n', '64', '--compare', d('osc.dsp'), '--set-b', 'gain=0.5005', '--tolerance-db', '-60', d('osc.dsp')], { rel: 1e-12, abs: 1e-14, step4: true, points: true }],
+    ['--tolerance-db beyond', ['--double', '--quiet', '-n', '64', '--compare', d('osc.dsp'), '--set-b', 'gain=0.5006', '--tolerance-db=-60', d('osc.dsp')], { rel: 1e-12, abs: 1e-14, step4: true, points: true }],
+    ['--tolerance-db JSON', ['--double', '-n', '64', '--format', 'json', '--compare', d('osc.dsp'), '--set-b', 'gain=0.5006', '--tolerance-db', '-60', d('osc.dsp')], { rel: 1e-12, abs: 1e-14, step4: true, points: true }],
+    ['--tolerance-db identical', ['--double', '--quiet', '-n', '64', '--compare', d('osc.dsp'), '--tolerance-db', '-120', '--format', 'json', d('osc.dsp')], { rel: 0, step4: true, points: true }],
     ['--tolerance-db with --rel-tolerance', ['--compare', d('osc.dsp'), '--tolerance-db', '-60', '--rel-tolerance', '1e-3', d('osc.dsp')], { rel: 0, step4: true }],
     ['--segment', ['--double', '--quiet', '-n', '1000', '--sr', '1000', '--in', 'dc', '--segment', '0.3', d('meter.dsp')], { rel: 1e-12, abs: 1e-14, step4: true }],
     ['--segment --skip, JSON', ['--double', '-n', '100', '--skip', '30', '--sr', '1000', '--format', 'json', '--segment', '0.032', d('osc.dsp')], { rel: 1e-9, abs: 1e-14, step4: true }],
@@ -197,6 +211,9 @@ const KNOWS_REPORT = RUST !== null && rust(['--non-finite', 'report', '-n', '1',
 /** Whether faust-rs's probe has step 4 of the audit: --check reinit, --tolerance-db, --segment. */
 const KNOWS_STEP4 = RUST !== null && rust(['-n', '1', '--quiet', '--segment', '1', d('osc.dsp')]).status === 0;
 
+/** Whether faust-rs's probe compares at the points of a sweep: --random, --change-at, rms_db (after 0.10.0). */
+const KNOWS_POINTS = RUST !== null && rust(['-n', '1', '--quiet', '--random', '1', d('osc.dsp')]).status === 0;
+
 /** Whether faust-rs's probe knows --timeout (after 0.10.0). */
 const KNOWS_TIMEOUT = RUST !== null && rust(['-n', '1', '--quiet', '--timeout', '0', d('osc.dsp')]).status === 0;
 
@@ -207,6 +224,9 @@ function skipOf(args, tolerance) {
     if (!RUST) return 'faust-rs faustprobe is not installed';
     if (!REFILLS_TABLES && tolerance.table) {
         return `${RUST} leaves the rwtables as the last render wrote them: set FAUSTPROBE_RUST to a newer build`;
+    }
+    if (!KNOWS_POINTS && tolerance.points) {
+        return `${RUST} predates --random, --change-at and rms_db: set FAUSTPROBE_RUST to a newer build`;
     }
     if (!KNOWS_TIMEOUT && tolerance.timeout) {
         return `${RUST} predates --timeout: set FAUSTPROBE_RUST to a newer build`;

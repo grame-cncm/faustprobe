@@ -125,6 +125,39 @@ test('a point does not read the rwtable the one before it wrote', async () => {
     assert.equal(checked.status, 0, checked.stderr);
 });
 
+test('the points of --random are on the steps of the ranges, and those of the seed', async () => {
+    const rows = async (random) => {
+        const r = await ts(['--double', '-n', '1', '--in', 'dc', '--random', random, '--reduce', 'peak', d('knobs.dsp')]);
+        assert.equal(r.status, 0, r.stderr);
+        return r.stdout.trim().split('\n');
+    };
+    const five = await rows('5');
+    // the rows of faust-rs's snapshot random_rows
+    assert.deepEqual(five.slice(0, 5), ['gain,mute,pan,peak_out0,peak_out1', '0,1,0,0.0,0.0', '1,1,-0.5,0.0,0.0', '0.1,0,-0.5,0.15000000000000002,0.05', '0.4,0,1,0.0,0.8']);
+    const many = await rows('200');
+    assert.deepEqual(many.slice(0, 6), five);
+    const column = (k) => [...new Set(many.slice(1).map((row) => Number(row.split(',')[k])))].sort((a, b) => a - b);
+    assert.deepEqual(column(0), [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1]);
+    assert.deepEqual(column(1), [0, 1]);
+    assert.deepEqual(column(2), [-1, -0.5, 0, 0.5, 1]);
+    assert.notDeepEqual(await rows('5:1'), five);
+});
+
+test('a point of a compared sweep says what that setting says alone', async () => {
+    const base = ['--double', '--format', 'json', '-n', '64', '--in', 'white:4', '--tolerance-db', '-40', '--compare', d('knobs_latch.dsp')];
+    const swept = await ts([...base, '--random', '8:9', '--change-at', '30', d('knobs.dsp')]);
+    const { runs } = JSON.parse(swept.stdout);
+    assert.equal(runs.length, 8);
+    for (const [index, run] of runs.entries()) {
+        assert.deepEqual(run.change, { frame: 30, set: runs[(index + 1) % 8].set });
+        const sets = Object.entries(run.set).flatMap(([p, v]) => ['--set', `${p}=${v}`]);
+        const ats = Object.entries(run.change.set).flatMap(([p, v]) => ['--at', '30', `${p}=${v}`]);
+        const alone = await ts([...base, ...sets, ...ats, d('knobs.dsp')]);
+        assert.deepEqual(JSON.parse(alone.stdout).runs[0].compare, run.compare);
+    }
+    assert.equal(swept.status, runs.every((run) => run.compare.agrees) ? 0 : 1);
+});
+
 test('measure() follows the descriptors in time and compares the pitch asked, as the command', async () => {
     const compiler = await createNodeCompiler();
     const code = fs.readFileSync(d('note.dsp'), 'utf8');

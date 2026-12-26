@@ -10,7 +10,7 @@
 
 import { compilerArgs, HELP, parseArgs, refuse, UsageError, verificationRequested, type Args } from './args.js';
 import { decodeAudio, encodeAudio, outputFormat, type AudioFormat } from './audio.js';
-import { agrees, compare, firstBeyond, type Comparison, type Samples, type Tolerance } from './compare.js';
+import { agrees, compare, firstBeyond, identical, type ChannelDiff, type Comparison, type Samples, type Tolerance } from './compare.js';
 import {
     adaptedEffectSource,
     bareEffectSource,
@@ -36,13 +36,14 @@ import {
     threeDigits,
     type Json,
 } from './number.js';
-import { inRange, rangeError, type ControlMap } from './params.js';
+import { inRange, isWritable, rangeError, type Control, type ControlMap } from './params.js';
 import {
     checkImpulseChannel,
     firstAbove,
     firstNonFinite,
     isSilent,
     parseInputWith,
+    parseRustF64,
     Segmenter,
     type InputMode,
     type Located,
@@ -56,6 +57,8 @@ import {
     parseChord,
     parseNote,
     parsePoints,
+    parseRandom,
+    randomPoints,
     Schedule,
     type Axis,
     type Point,
@@ -332,7 +335,52 @@ class Cli {
     }
 
     private sweepFlag(): string {
-        return this.args.points !== null ? '--points' : '--sweep';
+        return this.args.points !== null ? '--points' : this.args.random !== null ? '--random' : '--sweep';
+    }
+
+    /** The points of `--random N[:SEED]`: every control that nothing else on the command line writes. */
+    private drawnPoints(controls: ControlMap): { axes: Axis[]; points: Point[] } {
+        const a = this.args;
+        let drawn: { count: number; seed: bigint };
+        try {
+            drawn = parseRandom(a.random!);
+        } catch (e) {
+            throw new Error(`--random ${a.random}: ${(e as Error).message}`);
+        }
+        const queries = [...[...a.sets, ...a.setA, ...a.setB].map((text) => parseAssignment(text)[0]), ...this.schedule().paramPaths()];
+        const written = new Set<string>();
+        for (const query of queries) {
+            const r = controls.resolve(query);
+            if (r.kind === 'unique') written.add(r.control.path);
+        }
+        // one value to draw from is none (and one compiler of two keeps such a control)
+        const ranges = controls
+            .list()
+            .filter((c) => isWritable(c.kind) && c.max > c.min && !written.has(c.path))
+            .map((c) => ({
+                path: rootless(c, controls),
+                toggle: c.kind === 'button' || c.kind === 'checkbox',
+                min: c.min,
+                max: c.max,
+                step: c.step,
+            }));
+        if (ranges.length === 0) throw new Error('--random: the program has no control left to draw');
+        return randomPoints(ranges, drawn.count, drawn.seed);
+    }
+
+    /** Refuses a `--change-at` that would change nothing, or what a render that changes cannot be measured by. */
+    private checkChangeAt(points: number): void {
+        const a = this.args;
+        if (a.changeAt === null) return;
+        if (points < 2) {
+            throw new Error('--change-at goes from a point to the next: it needs two points or more, of --points, --sweep or --random');
+        }
+        if (a.changeAt === 0 || a.changeAt >= a.render) {
+            throw new Error(`--change-at ${a.changeAt}: it takes a frame of the render after the first, 1 to ${Math.max(a.render - 1, 0)}`);
+        }
+        if (a.describePitch !== null && parseRustF64(a.describePitch) === null) {
+            throw new Error('--change-at cannot be combined with a control as --describe-pitch: give a frequency');
+        }
     }
 
     private sweepPoints(): { axes: Axis[]; points: Point[] } {
@@ -606,7 +654,7 @@ class Cli {
             this.printControls('path', probe.controls, fmt);
             return;
         }
-        const { axes, points } = this.sweepPoints();
+        const { axes, points } = a.random !== null ? this.drawnPoints(probe.controls) : this.sweepPoints();
         const measures = this.measures(probe.outputs);
         const schedule = this.schedule();
         if (schedule.needsPoly()) throw new Error('--note/--chord require --nvoices > 0');
@@ -625,14 +673,15 @@ class Cli {
         for (const [path, value] of fixed) this.checkValue(probe.controls, path, value, clampsFixed);
         for (const [, path, value] of schedule.paramWrites()) this.checkValue(probe.controls, path, value, clampsFixed);
         const axisClamps = this.checkAxes(probe.controls, axes);
+        this.checkChangeAt(points.length);
         measures.ask(a.describePitch, { controls: probe.controls, fixed, points, schedule });
         if (a.bargraphs && a.format === 'ir') throw new Error('--bargraphs cannot be combined with --format ir');
         const bargraphPaths = probe.controls.bargraphs().map((c) => c.path);
         const labels = await this.outputLabels(compiled, probe.outputs);
         const legend = compiled.eval ? labels.map((l, ch) => `# eval out${ch} = ${l}`) : [];
         const sweeping = axes.length > 0;
-        const verification = await this.prepareVerification(probe, schedule, sweeping, clampsFixed);
-        const spec = renderSpec({
+        const verification = await this.prepareVerification(probe, schedule, axes, clampsFixed, axisClamps);
+        const plain = renderSpec({
             frames: a.render,
             block: a.block,
             input: this.inputAt(a.input, probe.inputs),
@@ -665,6 +714,19 @@ class Cli {
             segment = frames;
         }
 
+        // The point a render goes to at `--change-at`: the next one, the first after the last.
+        const next = (index: number): Point => points[(index + 1) % points.length];
+        // What the render of a point runs under: its schedule holds the writes of `--change-at`.
+        const specOf = (index: number): RenderSpec => {
+            if (a.changeAt === null) return plain;
+            const changing = this.schedule();
+            for (const [path, value] of next(index).assignments) changing.push(a.changeAt, { kind: 'set', path, value });
+            return { ...plain, schedule: changing };
+        };
+        // A comparison takes the place of the three statistics in a sweep's
+        // rows, not of a reduction or of descriptors.
+        const measuresInRows = !verification.requested || a.reduce !== null || a.describe !== null;
+
         const sweepCsv = sweeping && a.format === 'csv';
         const rowsAlone = sweepCsv || a.format === 'ir';
         const report = a.nonFinite === 'report';
@@ -672,28 +734,35 @@ class Cli {
             this.io.stdout(
                 [
                     ...axes.map((x) => x.path),
-                    ...measures.header(probe.outputs),
+                    ...(measuresInRows ? measures.header(probe.outputs) : []),
                     ...(a.bargraphs ? bargraphPaths : []),
                     ...(report ? ['non_finite_frame', 'non_finite_out'] : []),
+                    ...verification.header(probe.outputs),
                 ].join(',')
             );
         }
         const annotate = beside(!a.quiet || rowsAlone);
         const allClamps = [...clampsFixed, ...axisClamps.map(([, c]) => c)];
         if (rowsAlone) this.sayAll(annotate, allClamps.map(clampLine));
-        if (sweepCsv) this.sayAll(annotate, legend);
+        if (sweepCsv) this.sayAll(annotate, [...legend, ...verification.sweepHeading()]);
 
         const runs: Json[] = [];
         let silentPoints = 0;
         const measured: Measured[] = [];
         let total: Timing | null = null;
         let totalPasses: Passes | null = null;
-        let verificationFailure: string | null = null;
+        // the first point that disagrees, and how many do
+        let verificationFailure: { row: number; failure: Disagrees } | null = null;
+        let disagreeing = 0;
+        const comparisons: Comparison[] = [];
         // the renders that turned non-finite, under `--non-finite report`
         let nonFiniteRenders = 0;
         const needSamples = verification.requested || measures.needsSamples() || out !== null;
 
         for (const [index, point] of points.entries()) {
+            const spec = specOf(index);
+            const context = (frame: number) =>
+                this.failureContext(frame, this.written(probe.controls, fixed, point), spec.schedule, probe.controls);
             // `--repeat N`: N - 1 passes timed only, before the render that is
             // reported, each from the same state
             const timings: Timing[] = [];
@@ -748,15 +817,13 @@ class Cli {
                           first: nonFinite[1],
                           frames: stats.nonFiniteFrames,
                           of: a.render,
-                          by: this.writtenBy(nonFinite[1].frame, this.written(probe.controls, fixed, point), schedule, probe.controls),
+                          by: this.writtenBy(nonFinite[1].frame, this.written(probe.controls, fixed, point), spec.schedule, probe.controls),
                       }
                     : null;
             if (reported) nonFiniteRenders++;
             const failure = reported
                 ? null
-                : this.renderFailure(stats, nonFinite, (frame) =>
-                      this.failureContext(frame, this.written(probe.controls, fixed, point), schedule, probe.controls)
-                  );
+                : this.renderFailure(stats, nonFinite, context);
             if (failure) throw new Error(failure);
             // the cost reported is the fastest pass's
             let passes: Passes | null = null;
@@ -777,11 +844,16 @@ class Cli {
                 { start: spec.skip, channels: window },
                 spec,
                 fixed,
+                point,
                 compiled.factory,
                 probe,
-                (frame) => this.failureContext(frame, this.written(probe.controls, fixed, point), schedule, probe.controls)
+                context
             );
-            if (verificationFailure === null) verificationFailure = verdict.failure;
+            if (verdict.failure !== null) {
+                disagreeing++;
+                verificationFailure ??= { row: index + 1, failure: verdict.failure };
+            }
+            if (verdict.comparison) comparisons.push(verdict.comparison);
             if (stats.timing) {
                 if (total) absorb(total, stats.timing);
                 else total = { ...stats.timing };
@@ -789,7 +861,11 @@ class Cli {
             const applied = this.applied(probe.controls, point);
             const pointClamps = [...clampsFixed, ...axisClamps.filter(([i, c]) => Object.is(point.assignments[i]?.[1], c.requested)).map(([, c]) => c)];
             if (a.format === 'json') {
-                const entry: { [k: string]: Json } = { set: Object.fromEntries(applied.map(([p, v]) => [p, f64(v)])) };
+                const values = (of: [string, number][]): Json => Object.fromEntries(of.map(([p, v]) => [p, f64(v)]));
+                const entry: { [k: string]: Json } = { set: values(applied) };
+                if (a.changeAt !== null) {
+                    entry['change'] = { frame: a.changeAt, set: values(this.applied(probe.controls, next(index))) };
+                }
                 if (pointClamps.length) entry['clamped'] = pointClamps.map(clampJson);
                 if (notes.length) entry['notes'] = notes;
                 Object.assign(entry, verdict.json);
@@ -808,9 +884,10 @@ class Cli {
                 }
                 runs.push(entry);
             } else if (a.format === 'csv' && sweepCsv) {
-                const row = [...applied.map(([, v]) => displayF64(v)), ...measures.row(m, stats, fmt)];
+                const row = [...applied.map(([, v]) => displayF64(v)), ...(measuresInRows ? measures.row(m, stats, fmt) : [])];
                 if (a.bargraphs) row.push(...bargraphs.map(([, v]) => fmt.sample(v)));
                 if (report) row.push(...(reported ? [String(reported.first.frame), String(reported.channel)] : ['', '']));
+                row.push(...comparisonRow(verdict.comparison, fmt));
                 this.io.stdout(row.join(','));
                 if (reported) this.sayAll(annotate, nonFiniteLines(reported, `row ${index + 1}: `));
             } else if (a.format === 'csv') {
@@ -838,9 +915,9 @@ class Cli {
         }
         if (rowsAlone) this.sayAll(annotate, this.totalTimeLines(total, compiled.seconds, points.length, totalPasses));
         if (sweepCsv && silentPoints === points.length) {
-            for (const note of this.silenceNotes(probe, spec.input)) this.say(annotate, `# note: ${note} (at every sweep point)`);
+            for (const note of this.silenceNotes(probe, plain.input)) this.say(annotate, `# note: ${note} (at every sweep point)`);
         }
-        if (sweepCsv) this.sayAll(annotate, measures.sweepNotes(measured));
+        if (sweepCsv) this.sayAll(annotate, [...measures.sweepNotes(measured), ...comparisonSummary(comparisons, fmt)]);
         if (a.format === 'json') {
             const doc = this.document();
             doc['frames'] = a.render;
@@ -858,7 +935,14 @@ class Cli {
                     : `${nonFiniteRenders} of ${points.length} renders produced non-finite samples`
             );
         }
-        if (verificationFailure !== null) throw new Error(verificationFailure);
+        if (verificationFailure !== null) {
+            const { row, failure } = verificationFailure;
+            throw new Error(
+                sweeping
+                    ? `${disagreeing} of ${points.length} points: ${failure.what}\n  first: row ${row}, ${failure.first}`
+                    : `${failure.what}\n  first: ${failure.first}`
+            );
+        }
     }
 
     private checkAxes(controls: ControlMap, axes: Axis[]): [number, Clamped][] {
@@ -932,18 +1016,26 @@ class Cli {
 
     // ---------------------------------------------------------------- --compare, --ref, --check
 
-    private async prepareVerification(probe: Probe, schedule: Schedule, sweeping: boolean, clamped: Clamped[]): Promise<Verification> {
+    private async prepareVerification(
+        probe: Probe,
+        schedule: Schedule,
+        axes: Axis[],
+        clamped: Clamped[],
+        axisClamps: [number, Clamped][]
+    ): Promise<Verification> {
         const a = this.args;
         const requested = verificationRequested(a);
-        if (requested) {
+        const sweeping = axes.length > 0;
+        if (sweeping) {
             refuse(
                 [
-                    [this.sweepFlag(), sweeping],
-                    ['--format ir', a.format === 'ir'],
+                    ['--ref', a.reference !== null],
+                    ['--check', a.checks.length > 0],
                 ],
-                (flag) => `${flag} cannot be combined with --compare, --ref or --check, which look at one render`
+                (flag) => `${this.sweepFlag()} cannot be combined with ${flag}, which looks at one render`
             );
         }
+        if (requested && a.format === 'ir') throw new Error('--format ir cannot be combined with --compare, --ref or --check');
         if (a.compare !== null && a.reference !== null) throw new Error('--compare and --ref both name the reference: give one');
         if (a.compare === null && (a.setA.length || a.setB.length)) throw new Error('--set-a and --set-b address the two programs of --compare');
         for (const [flag, v] of [
@@ -987,6 +1079,17 @@ class Cli {
                     throw new Error(`--compare \`${path}\`: ${(e as Error).message}`);
                 }
             }
+            // the ranges of the second program may be others: a clamp is recorded once
+            try {
+                for (const [axis, c] of this.checkAxes(otherProbe.controls, axes)) {
+                    const known = axisClamps.some(
+                        ([i, m]) => i === axis && m.path === c.path && Object.is(m.requested, c.requested) && Object.is(m.applied, c.applied)
+                    );
+                    if (!known) axisClamps.push([axis, c]);
+                }
+            } catch (e) {
+                throw new Error(`--compare \`${path}\`: ${(e as Error).message}`);
+            }
             other = [path, otherProbe];
         }
         let reference: [string, Samples] | null = null;
@@ -994,7 +1097,7 @@ class Cli {
             const decoded = decodeAudio(a.reference, this.readBytes(a.reference));
             reference = [a.reference, { start: a.skip, channels: decoded.channels }];
         }
-        return new Verification(this, requested, checks, other, otherSets, reference);
+        return new Verification(this, requested, checks, other, otherSets, reference, sweeping);
     }
 
     /** Renders the subject again for a check, or the second program. */
@@ -1009,7 +1112,12 @@ class Cli {
         const [stats, samples] = probe.collect(spec);
         const nf = firstNonFinite(stats);
         if (nf) {
-            throw new Error(`${what} produced non-finite samples: first at frame ${nf[1].frame}, out${nf[0]} (${nonFiniteName(nf[1].value)})`);
+            const [ch, { frame, value }] = nf;
+            const written = this.written(probe.controls, sets, { assignments: [] });
+            const context = this.failureContext(frame, written, spec.schedule, probe.controls);
+            throw new Error(
+                `${what} produced non-finite samples: first at frame ${frame}, out${ch} (${nonFiniteName(value)})${context}`
+            );
         }
         return samples;
     }
@@ -1038,6 +1146,8 @@ class Cli {
                 [['--reduce', 'the response is the reduction'], a.reduce !== null],
                 [['--describe', 'the response is the reduction'], a.describe !== null],
                 [['--points', 'a family of curves is a --sweep'], a.points !== null],
+                [['--random', 'a family of curves is a --sweep'], a.random !== null],
+                [['--change-at', 'a control that changes during the response makes the program time-varying'], a.changeAt !== null],
                 [['--at', 'a control that changes during the response makes the program time-varying'], a.ats.length > 0],
                 [['--note/--chord', 'they drive the polyphonic wrapper'], a.notes.length > 0 || a.chords.length > 0],
                 [['--skip', 'the transform is that of the whole response, from frame 0'], a.skip !== 0],
@@ -1283,6 +1393,8 @@ class Cli {
             [
                 ['--eval', a.evals.length > 0],
                 ['--compare/--ref/--check', verificationRequested(a)],
+                ['--random', a.random !== null],
+                ['--change-at', a.changeAt !== null],
                 ['--freqresp', a.freqresp !== null],
             ],
             (flag) => `${flag} operates on the scalar Probe only; use --nvoices 0`
@@ -1599,6 +1711,8 @@ class Cli {
                 ['--repeat', a.repeat !== null],
                 ['--segment', a.segment !== null],
                 ['--tolerance-db', a.toleranceDb !== null],
+                ['--random', a.random !== null],
+                ['--change-at', a.changeAt !== null],
             ],
             (flag) => `${flag} cannot be combined with --svg, which draws the program and renders nothing`
         );
@@ -1729,13 +1843,19 @@ function rejectReportAndRepeatConflicts(a: Args) {
     if (a.repeat !== null) {
         if (a.repeat === 0) throw new Error('--repeat takes a number of passes, at least 1');
         refuse(
-            [['--sweep', a.sweeps.length > 0], ['--points', a.points !== null], ...otherModes],
+            [['--sweep', a.sweeps.length > 0], ['--points', a.points !== null], ['--random', a.random !== null], ...otherModes],
             (flag) => `--repeat cannot be combined with ${flag}: it times the passes of one render`
         );
     }
     if (a.segment !== null) {
         refuse(
-            [['--sweep', a.sweeps.length > 0], ['--points', a.points !== null], ['--format ir', a.format === 'ir'], ...otherModes],
+            [
+                ['--sweep', a.sweeps.length > 0],
+                ['--points', a.points !== null],
+                ['--random', a.random !== null],
+                ['--format ir', a.format === 'ir'],
+                ...otherModes,
+            ],
             (flag) => `--segment cannot be combined with ${flag}: it measures one render`
         );
     }
@@ -1754,6 +1874,8 @@ function rejectProtocolConflicts(a: Args) {
             ['--format', a.format !== 'ir'],
             ['--sweep', a.sweeps.length > 0],
             ['--points', a.points !== null],
+            ['--random', a.random !== null],
+            ['--change-at', a.changeAt !== null],
             ['--reduce', a.reduce !== null],
             ['--describe', a.describe !== null],
             ['--at', a.ats.length > 0],
@@ -1834,10 +1956,30 @@ function bytesEqual(a: Uint8Array | undefined, b: Uint8Array | undefined): boole
     return true;
 }
 
+/**
+ * A control's path without its first group, which is the program's own name
+ * when it declares none: two versions of a program differ there and nowhere
+ * else. The whole path when that would name two controls.
+ */
+function rootless(control: Control, controls: ControlMap): string {
+    const path = control.path.replace(/^\/+/, '');
+    const slash = path.indexOf('/');
+    const rest = path.slice(slash + 1);
+    return slash >= 0 && controls.resolve(rest).kind === 'unique' ? rest : control.path;
+}
+
+/** A comparison or a check that failed: what did, and where first. */
+interface Disagrees {
+    what: string;
+    first: string;
+}
+
 interface Verdict {
     lines: string[];
     json: { [k: string]: Json };
-    failure: string | null;
+    failure: Disagrees | null;
+    /** The comparison with the second program or the saved render. */
+    comparison: Comparison | null;
 }
 
 class Verification {
@@ -1853,7 +1995,9 @@ class Verification {
         private readonly checks: Check[],
         private readonly other: [string, Probe] | null,
         private readonly otherSets: [string, number][],
-        private readonly reference: [string, Samples] | null
+        private readonly reference: [string, Samples] | null,
+        /** Whether the render is one of a sweep's. */
+        private readonly sweeping: boolean
     ) {
         const a = cli.argsView;
         this.tolerance = {
@@ -1865,29 +2009,57 @@ class Verification {
         this.outputs = a.compareOutputs.length ? a.compareOutputs : null;
     }
 
+    /** Whether `max_db` and `rms_db` go with a comparison. */
+    private get inDb(): boolean {
+        return this.toleranceDb !== null || this.sweeping;
+    }
+
+    /** The line that names the reference and the tolerance. */
+    private heading(name: string): string {
+        const relative = this.toleranceDb !== null ? `db=${displayF64(this.toleranceDb)}` : `rel=${displayF64(this.tolerance.rel)}`;
+        return `# compare: against ${name}, tolerance abs=${displayF64(this.tolerance.abs)} ${relative}`;
+    }
+
+    /** What is said once, before the rows of a sweep that compares. */
+    sweepHeading(): string[] {
+        return this.other ? [this.heading(this.other[0])] : [];
+    }
+
+    /** The columns a comparison adds to a sweep's rows; none without one. */
+    header(outputs: number): string[] {
+        if (!this.other) return [];
+        const compared = this.outputs ?? Array.from({ length: outputs }, (_, ch) => ch);
+        return compared.flatMap((ch) => ['max_abs', 'max_db', 'rms_db', 'first_beyond'].map((name) => `${name}_out${ch}`));
+    }
+
     async judge(
         render: Samples,
         spec: RenderSpec,
         fixed: [string, number][],
+        point: Point,
         factory: Factory,
         probe: Probe,
         context: (frame: number) => string
     ): Promise<Verdict> {
-        const verdict: Verdict = { lines: [], json: {}, failure: null };
+        const verdict: Verdict = { lines: [], json: {}, failure: null, comparison: null };
         if (!this.requested) return verdict;
         const fmt = this.cli.formatView;
         const a = this.cli.argsView;
         const failed = (what: string, c: Comparison) => {
             const fb = firstBeyond(c);
             if (verdict.failure === null && fb) {
-                verdict.failure = `${what}\n  first: frame ${fb[1].frame}, out${fb[0]}: ${fmt.sample(fb[1].value)} vs ${fmt.sample(
-                    fb[1].reference
-                )}${context(fb[1].frame)}`;
+                const [ch, { frame, value, reference }] = fb;
+                verdict.failure = {
+                    what,
+                    first: `frame ${frame}, out${ch}: ${fmt.sample(value)} vs ${fmt.sample(reference)}${context(frame)}`,
+                };
             }
         };
         let reference: [string, Samples] | null = null;
-        if (this.other) reference = [this.other[0], this.cli.renderForComparison(this.other[1], spec, this.otherSets, `\`${this.other[0]}\``)];
-        else if (this.reference) reference = this.reference;
+        if (this.other) {
+            const [path, other] = this.other;
+            reference = [path, this.cli.renderForComparison(other, spec, [...this.otherSets, ...point.assignments], `\`${path}\``)];
+        } else if (this.reference) reference = this.reference;
         if (reference) {
             const [name, samples] = reference;
             let comparison: Comparison;
@@ -1896,16 +2068,12 @@ class Verification {
             } catch (e) {
                 throw new Error(`cannot compare with \`${name}\`: ${(e as Error).message}`);
             }
-            verdict.lines.push(
-                this.toleranceDb !== null
-                    ? `# compare: against ${name}, tolerance abs=${displayF64(this.tolerance.abs)} db=${displayF64(this.toleranceDb)}`
-                    : `# compare: against ${name}, tolerance abs=${displayF64(this.tolerance.abs)} rel=${displayF64(this.tolerance.rel)}`
-            );
-            const inDb = this.toleranceDb !== null;
-            verdict.lines.push(...comparisonLines('compare', comparison, true, inDb, fmt));
-            const json = comparisonJson(comparison, inDb) as { [k: string]: Json };
+            verdict.lines.push(this.heading(name));
+            verdict.lines.push(...comparisonLines('compare', comparison, true, this.inDb, fmt));
+            const json = comparisonJson(comparison, this.inDb) as { [k: string]: Json };
             json['reference'] = name;
             verdict.json['compare'] = json;
+            verdict.comparison = comparison;
             if (!agrees(comparison)) failed(`the render differs from \`${name}\` beyond the tolerance`, comparison);
         }
         const checksJson: Json[] = [];
@@ -1952,9 +2120,8 @@ class Verification {
             } catch (e) {
                 throw new Error(`${tag}: ${(e as Error).message}`);
             }
-            const inDb = this.toleranceDb !== null;
-            verdict.lines.push(...comparisonLines(tag, comparison, gate, inDb, fmt));
-            const json = comparisonJson(comparison, inDb) as { [k: string]: Json };
+            verdict.lines.push(...comparisonLines(tag, comparison, gate, this.inDb, fmt));
+            const json = comparisonJson(comparison, this.inDb) as { [k: string]: Json };
             json['check'] = checkName(check);
             json['gate'] = gate;
             checksJson.push(json);
@@ -1970,15 +2137,39 @@ function wasmBytes(factory: Factory): Uint8Array | undefined {
 }
 
 /**
- * `maxRel` in decibels, rounded to 0.01 dB (half away from zero): the three
+ * `maxRel` or `rmsRel` in decibels, rounded to 0.01 dB (half away from zero): the three
  * faustprobes compute a logarithm with three math libraries, which may part in
  * the last bit, never in the second decimal. Minus infinity for identical
  * renders, plus infinity against a silent reference.
  */
-function maxDb(maxRel: number): number {
-    if (maxRel === 0) return -Infinity;
-    const db = 20 * Math.log10(maxRel) * 100;
+function decibels(relative: number): number {
+    if (relative === 0) return -Infinity;
+    const db = 20 * Math.log10(relative) * 100;
     return (Math.sign(db) * Math.round(Math.abs(db))) / 100;
+}
+
+/** The fields of `Verification.header` for one point. */
+function comparisonRow(c: Comparison | null, fmt: NumberFormat): string[] {
+    return (c?.channels ?? []).flatMap(([, d]) => [
+        fmt.computed(d.maxAbs),
+        fmt.computed(decibels(d.maxRel)),
+        fmt.computed(decibels(d.rmsRel)),
+        d.firstBeyond ? String(d.firstBeyond.frame) : '',
+    ]);
+}
+
+/** What is said once, after the rows: the largest difference of all the points, as a peak and as an RMS, and where each is. */
+function comparisonSummary(comparisons: Comparison[], fmt: NumberFormat): string[] {
+    if (comparisons.length === 0) return [];
+    if (comparisons.every(identical)) return ['# compare: identical at every point'];
+    const worst = (of: (d: ChannelDiff) => number): string => {
+        let [largest, row, output] = [-Infinity, 0, 0];
+        comparisons.forEach((c, index) => {
+            for (const [ch, d] of c.channels) if (of(d) > largest) [largest, row, output] = [of(d), index + 1, ch];
+        });
+        return `${fmt.computed(decibels(largest))} at row ${row}, out${output}`;
+    };
+    return [`# compare: largest max_db=${worst((d) => d.maxRel)}; largest rms_db=${worst((d) => d.rmsRel)}`];
 }
 
 function comparisonLines(tag: string, c: Comparison, gate: boolean, inDb: boolean, fmt: NumberFormat): string[] {
@@ -1991,7 +2182,7 @@ function comparisonLines(tag: string, c: Comparison, gate: boolean, inDb: boolea
                 : d.firstBeyond
                   ? `first difference: frame ${d.firstBeyond.frame}`
                   : 'within tolerance';
-        const db = inDb ? `, max_db=${fmt.computed(maxDb(d.maxRel))}` : '';
+        const db = inDb ? `, max_db=${fmt.computed(decibels(d.maxRel))}, rms_db=${fmt.computed(decibels(d.rmsRel))}` : '';
         return `# ${tag} out${ch}: max_abs=${fmt.computed(d.maxAbs)} at ${at}, max_rel=${fmt.computed(d.maxRel)}${db}, ${verdict}`;
     });
 }
@@ -2000,7 +2191,7 @@ function comparisonJson(c: Comparison, inDb: boolean): Json {
     return {
         agrees: agrees(c),
         channels: c.channels.map(([ch, d]) => ({
-            ...(inDb ? { max_db: f64(maxDb(d.maxRel)) } : {}),
+            ...(inDb ? { max_db: f64(decibels(d.maxRel)), rms_db: f64(decibels(d.rmsRel)) } : {}),
             output: ch,
             identical: d.identical,
             max_abs: f64(d.maxAbs),

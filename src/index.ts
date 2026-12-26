@@ -13,8 +13,8 @@ export { parseArgs, NOT_PORTABLE, UsageError } from './args.js';
 export type { Args } from './args.js';
 export { ControlMap } from './params.js';
 export type { Control, ControlKind } from './params.js';
-export { Schedule, parseAt, parseAssignment, parseNote, parseChord, parseAxis, parsePoints, cartesian } from './schedule.js';
-export type { Axis, Point, Event } from './schedule.js';
+export { Schedule, parseAt, parseAssignment, parseNote, parseChord, parseAxis, parsePoints, parseRandom, randomPoints, cartesian } from './schedule.js';
+export type { Axis, Point, Range, Event } from './schedule.js';
 export { parseInput, white, StatsAccumulator, isSilent, firstNonFinite, firstAbove } from './render.js';
 export type { InputMode, RenderStats, ChannelStats } from './render.js';
 export {

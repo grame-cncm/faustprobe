@@ -22,6 +22,8 @@ export interface ChannelDiff {
     maxAbs: number;
     maxAbsAt: number | null;
     maxRel: number;
+    /** The RMS of `a - b` over the reference's, both over the finite pairs. */
+    rmsRel: number;
     firstBeyond: Disagreement | null;
 }
 
@@ -31,6 +33,11 @@ export interface Comparison {
 
 export function agrees(c: Comparison): boolean {
     return c.channels.every(([, d]) => d.firstBeyond === null);
+}
+
+/** Whether every compared output has the very same bits. */
+export function identical(c: Comparison): boolean {
+    return c.channels.every(([, d]) => d.identical);
 }
 
 export function firstBeyond(c: Comparison): [number, Disagreement] | null {
@@ -53,8 +60,9 @@ const sameBits = (() => {
 
 /**
  * Compares a render with a reference of the same shape: per output the
- * largest difference and where, and the first frame beyond `|a - b| <= abs +
- * rel * peak(reference)`. A zero tolerance is bit equality.
+ * largest difference and where, the RMS of the difference, and the first frame
+ * beyond `|a - b| <= abs + rel * peak(reference)`. A zero tolerance is bit
+ * equality.
  */
 export function compare(render: Samples, reference: Samples, tolerance: Tolerance, outputs: number[] | null = null): Comparison {
     if (render.channels.length !== reference.channels.length) {
@@ -83,10 +91,16 @@ function compareChannel(a: Float64Array, b: Float64Array, start: number, toleran
     for (const v of b) if (Number.isFinite(v)) peak = Math.max(peak, Math.abs(v));
     const limit = tolerance.abs + tolerance.rel * peak;
     const exact = tolerance.abs === 0 && tolerance.rel === 0;
-    const diff: ChannelDiff = { identical: true, maxAbs: 0, maxAbsAt: null, maxRel: 0, firstBeyond: null };
+    const diff: ChannelDiff = { identical: true, maxAbs: 0, maxAbsAt: null, maxRel: 0, rmsRel: 0, firstBeyond: null };
+    let error = 0;
+    let energy = 0;
     for (let k = 0; k < a.length; k++) {
         const value = a[k];
         const reference = b[k];
+        if (Number.isFinite(value) && Number.isFinite(reference)) {
+            error += (value - reference) * (value - reference);
+            energy += reference * reference;
+        }
         if (sameBits(value, reference)) continue;
         diff.identical = false;
         const distance = Math.abs(value - reference);
@@ -97,6 +111,12 @@ function compareChannel(a: Float64Array, b: Float64Array, start: number, toleran
         const beyond = exact || !Number.isFinite(value) || !Number.isFinite(reference) || distance > limit;
         if (beyond && diff.firstBeyond === null) diff.firstBeyond = { frame: start + k, value, reference };
     }
-    diff.maxRel = diff.maxAbs === 0 ? 0 : peak > 0 ? diff.maxAbs / peak : Infinity;
+    diff.maxRel = ratio(diff.maxAbs, peak);
+    diff.rmsRel = ratio(Math.sqrt(error), Math.sqrt(energy));
     return diff;
+}
+
+/** A difference over what it is relative to: zero without a difference, infinite against silence. */
+function ratio(difference: number, reference: number): number {
+    return difference === 0 ? 0 : reference > 0 ? difference / reference : Infinity;
 }

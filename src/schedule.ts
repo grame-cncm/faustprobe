@@ -3,7 +3,8 @@
  * `--points`).
  */
 
-import { parseRustF64 } from './render.js';
+import { displayF32 } from './number.js';
+import { parseRustF64, unitNoise } from './render.js';
 
 export type Event =
     | { kind: 'set'; path: string; value: number }
@@ -193,6 +194,64 @@ export function cartesian(axes: Axis[]): Point[] {
         points = next;
     }
     return points;
+}
+
+/** A control `--random` draws: what it is called in the points, and what it can hold. */
+export interface Range {
+    path: string;
+    /** A button or a checkbox: 0 or 1. */
+    toggle: boolean;
+    min: number;
+    max: number;
+    step: number;
+}
+
+/** The value of a range at `u`, in [0, 1): every step of the range is as likely. */
+function valueAt(range: Range, u: number): number {
+    if (range.toggle) return u >= 0.5 ? 1 : 0;
+    const [min, max, step] = [declared(range.min), declared(range.max), declared(range.step)];
+    const steps = Math.floor((max - min) / step + 1e-6);
+    if (!(step > 0 && steps >= 1)) return min + u * (max - min);
+    const value = min + Math.floor(u * (steps + 1)) * step;
+    // without the last digits of a product: 0.3, not 0.30000000000000004
+    // (half away from zero, as the other faustprobes round)
+    const readable = step >= 1e-6 ? (Math.sign(value) * Math.round(Math.abs(value) * 1e9)) / 1e9 : declared(value);
+    return Math.min(readable, max);
+}
+
+/**
+ * A bound as the program declares it: it may reach the host in single
+ * precision, and 0.1 is then 0.10000000149011612. A setting drawn from it must
+ * read, and be typed again, as a user would.
+ */
+function declared(bound: number): number {
+    return Number(displayF32(Math.fround(bound)));
+}
+
+/** `N[:SEED]`, the points `--random` draws and their seed (default 0). */
+export function parseRandom(text: string): { count: number; seed: bigint } {
+    const colon = text.indexOf(':');
+    const count = colon < 0 ? text : text.slice(0, colon);
+    if (!/^\d+$/.test(count) || !(Number(count) > 0)) throw new Error(`\`${count}\` is not a number of points`);
+    const seed = colon < 0 ? '0' : text.slice(colon + 1);
+    if (!/^\d+$/.test(seed) || BigInt(seed) >= 1n << 64n) throw new Error(`\`${seed}\` is not a seed`);
+    return { count: Number(count), seed: BigInt(seed) };
+}
+
+/**
+ * `count` points drawn from `seed`, every control of `ranges` at a random step
+ * of its range. The same seed gives the same points, and the first ones do not
+ * depend on how many are drawn.
+ */
+export function randomPoints(ranges: Range[], count: number, seed: bigint): { axes: Axis[]; points: Point[] } {
+    const axes = ranges.map((range, control) => ({
+        path: range.path,
+        values: Array.from({ length: count }, (_, point) => valueAt(range, unitNoise(seed, control, point))),
+    }));
+    const points = Array.from({ length: count }, (_, point) => ({
+        assignments: axes.map((axis): [string, number] => [axis.path, axis.values[point]]),
+    }));
+    return { axes, points };
 }
 
 /** `--sweep PATH=V1,V2,...`. */

@@ -29,12 +29,16 @@ const MASK = (1n << 64n) - 1n;
  * render does not depend on how it was cut into blocks.
  */
 export function white(seed: bigint, channel: number, frame: number): number {
+    return unitNoise(seed, channel, frame) * 2 - 1;
+}
+
+/** The same noise in [0, 1): what `--random` draws its settings from, one channel per control and one frame per point. */
+export function unitNoise(seed: bigint, channel: number, frame: number): number {
     let z = (seed + BigInt(channel) * 0x9e3779b97f4a7c15n + BigInt(frame) * 0xbf58476d1ce4e5b9n) & MASK;
     z = ((z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n) & MASK;
     z = ((z ^ (z >> 27n)) * 0x94d049bb133111ebn) & MASK;
     z ^= z >> 31n;
-    const unit = Number(z >> 11n) / 2 ** 53;
-    return unit * 2 - 1;
+    return Number(z >> 11n) / 2 ** 53;
 }
 
 /** Sample of the excitation for `channel` at absolute `frame`. */

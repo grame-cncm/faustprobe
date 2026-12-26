@@ -51,6 +51,7 @@ faustprobe --double --sr 48000 -n 480000 --quiet --describe lufs,lra,true-peak t
 faustprobe --double -n 4096 --freqresp 64:20:20000 filt.dsp
 faustprobe --double --in white --quiet --check all filt.dsp
 faustprobe --double --compare other.dsp --tolerance 1e-9 --quiet filt.dsp
+faustprobe --double --in white --random 24:1 --change-at 4096 --tolerance-db -60 --compare other.dsp filt.dsp  # at 24 random settings, each changing on the way
 faustprobe --nvoices 8 --note 60@0..22050 --chord 64,67:100@11025..33075 -n 44100 synth.dsp
 faustprobe --nvoices 4 --list-params synth.dsp
 faustprobe --double --eval 'onepole(0.5)' --eval twice -n 16 my.lib
@@ -177,10 +178,10 @@ Lower level, the pieces are exported one by one:
 | Render | `-n`, `--sr`, `--block`, `--in` (zero, impulse, impulse:CH, dc, white[:SEED], sine:HZ, file:PATH[:CH]), `--skip`, `--every`, `--quiet`, `--precision`, `--format csv\|ir\|json` | ported |
 | Controls | `--set`, `--clamp`, `--list-params` (a JSON document with `--format json`), `--at FRAME PATH=VALUE` (sample-accurate) | ported |
 | Bargraphs | `--bargraphs`, the `# bargraph` lines | ported (read after every block, as faust-rs) |
-| Sweeps | `--sweep` (cartesian), `--points FILE`, `--reduce rms\|peak\|energy\|dc\|f0\|sfdr\|thd`, `--f0` | ported |
+| Sweeps | `--sweep` (cartesian), `--points FILE`, `--random N[:SEED]`, `--change-at FRAME`, `--reduce rms\|peak\|energy\|dc\|f0\|sfdr\|thd`, `--f0` | ported |
 | Descriptors | `--describe` (loudness, attack, decay[:DB], sustain:A..B, centroid, width, roughness[:A..B], sharpness[:A..B], pitch[:A..B], clarity[:A..B], band:HZ[:A..B], bands[:A..B], t60[:HZ][:A..B], t60-bands[:A..B], click[:A..B], click-at[:A..B], noise[:A..B], noise-band:HZ[:A..B], noise-bands[:A..B], vibrato[:A..B], vibrato-rate[:A..B], tremolo[:A..B], tremolo-rate[:A..B], lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak), `--describe-hop`, `--describe-fft`, `--describe-spl`, `--describe-pitch`, `--describe-every`, `--lufs-weights` | ported |
 | Frequency response | `--freqresp N[:FMIN:FMAX]`, `--settle`, `--linearity-tolerance`, with the homogeneity / time-invariance / superposition checks | ported, with a second time-invariance check over long shifts (below) |
-| Verification | `--compare`, `--ref`, `--set-a`, `--set-b`, `--tolerance`, `--rel-tolerance`, `--tolerance-db`, `--compare-outputs`, `--check block[=N,..]\|reset\|reinit=SR0[,..]\|width\|all` | ported (`reinit` calls the module's `init` on the instance) |
+| Verification | `--compare` (at every point of a sweep too), `--ref`, `--set-a`, `--set-b`, `--tolerance`, `--rel-tolerance`, `--tolerance-db`, `--compare-outputs`, `--check block[=N,..]\|reset\|reinit=SR0[,..]\|width\|all` | ported (`reinit` calls the module's `init` on the instance) |
 | | `--check determinism` | partly: a second compilation (faustwasm's factory cache cleared) rendered by a fresh instance in the same process; faust-rs renders in an independent process |
 | Failures | `--fail-above`, the non-finite report with the controls written by then, `--non-finite fail\|report` | ported |
 | Segments | `--segment SECONDS`: the statistics of each segment of the window | ported |
@@ -374,6 +375,11 @@ adds the line `a shift of 37 frames did not see it change`; the JSON
 deviation over them). The text output of a program that passes is unchanged.
 A `/usr/local/bin/faustprobe` built before that commit lacks them.
 
+A bound or a step of more than six digits (`615.0004`) reaches the probe with six: the JSON
+of a WebAssembly module, where the controls are read, writes no more. `--list-params`, the
+ranges `--set` is checked against and the draws of `--random` have the rounded value; with
+six digits or fewer, a seed gives the points of faust-rs's probe.
+
 Why numbers differ in their last digits:
 
 - The WebAssembly module imports `sin`, `cos`, `pow`, `exp`... from JavaScript's
@@ -484,23 +490,26 @@ not portable. The first two are in faustwasm 0.24.0:
     `--non-finite` and the descriptors of bands, clicks, noise and modulations;
     and `measure()` with `describePitch` and `describeEvery`,
     against the command; a point of a sweep that does not read the `rwtable`
-    the one before it wrote (`test/dsp/table.dsp`).
+    the one before it wrote (`test/dsp/table.dsp`); the points of `--random`,
+    and a point of a compared sweep against the same setting alone.
   - `test/timeout.test.mjs`: `--timeout`, on programs that do not end
     (`test/dsp/endless*.dsp`): each program of a command is stopped, in the
     evaluation or after it, with the whole report in a pipe; a render longer than
     the limit is not; a run within its limit is the run without the option.
-  - `test/rust.test.mjs`: 141 commands run by both probes (oscillators, filters
+  - `test/rust.test.mjs`: 152 commands run by both probes (oscillators, filters
     with `--freqresp`, envelopes, roughness, sharpness, pitch, bands,
     decays, clicks, noise, vibrato and tremolo with `--describe`, `--describe-every`,
     LUFS, polyphonic notes and chords, `--eval`, `--non-finite report`,
     `--list-params --format json`, `--check reinit`, `--tolerance-db`,
-    `--segment`, `--timeout`, errors), compared number by number, the `provenance` objects
+    `--segment`, `--timeout`, `--compare` at the points of a sweep, `--random`,
+    `--change-at`, errors), compared number by number, the `provenance` objects
     left out.
     faust-rs's probe is looked up as `FAUSTPROBE_RUST`, then
     `/usr/local/bin/faustprobe`, then `faustprobe` on the PATH. A build that
     predates the BS.1770 descriptors skips the LUFS cases, one that predates
     `--non-finite`, `--repeat` and the provenance skips theirs, one that
-    predates `--check reinit`, `--tolerance-db` and `--segment` too, one that leaves
+    predates `--check reinit`, `--tolerance-db` and `--segment` too, one that
+    predates `--random`, `--change-at` and `rms_db` too, one that leaves
     the `rwtable`s as the last render wrote them too, and one that
     predates `roughness`, `sharpness` and `--describe-spl`, `pitch`, `clarity`,
     `--describe-pitch` and `--describe-every`, or `band`, `t60`, `click`, `noise`,

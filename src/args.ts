@@ -46,6 +46,10 @@ export interface Args {
     format: Format;
     sweeps: string[];
     points: string | null;
+    /** `--random N[:SEED]`. */
+    random: string | null;
+    /** `--change-at FRAME`. */
+    changeAt: number | null;
     reduce: string | null;
     f0: number | null;
     describe: string | null;
@@ -119,6 +123,8 @@ function defaults(): Args {
         format: 'csv',
         sweeps: [],
         points: null,
+        random: null,
+        changeAt: null,
         reduce: null,
         f0: null,
         describe: null,
@@ -268,6 +274,8 @@ const VALUED = new Set([
     '--format',
     '--sweep',
     '--points',
+    '--random',
+    '--change-at',
     '--reduce',
     '--f0',
     '--describe',
@@ -529,6 +537,12 @@ export function parseArgs(argv: string[]): Args {
             case '--points':
                 a.points = v;
                 break;
+            case '--random':
+                a.random = v;
+                break;
+            case '--change-at':
+                a.changeAt = usize(name, v);
+                break;
             case '--reduce':
                 a.reduce = v;
                 break;
@@ -660,6 +674,14 @@ export function parseArgs(argv: string[]): Args {
     if (a.points !== null && a.sweeps.length) {
         throw new UsageError("error: the argument '--points <FILE>' cannot be used with '--sweep <PATH=V1,V2,...>'");
     }
+    for (const [other, given] of [
+        ['--sweep <PATH=V1,V2,...>', a.sweeps.length > 0],
+        ['--points <FILE>', a.points !== null],
+    ] as [string, boolean][]) {
+        if (a.random !== null && given) {
+            throw new UsageError(`error: the argument '--random <N[:SEED]>' cannot be used with '${other}'`);
+        }
+    }
     if (!a.help && !a.version && a.file === null) {
         throw new UsageError('error: the following required arguments were not provided:\n  <FILE>');
     }
@@ -741,6 +763,10 @@ Render:
 Sweeps and measures:
       --sweep <PATH=V1,V2,...> Sweep a control (repeatable: cartesian product)
       --points <FILE>          Sweep the points of a CSV file
+      --random <N[:SEED]>      Sweep N points drawn from SEED [default: 0]: every control
+                               that no --set or --at writes, each at a step of its range
+      --change-at <FRAME>      At FRAME, each render of a sweep goes to the values of the
+                               next point, the last to those of the first
       --reduce <R>             rms, peak, energy, dc, f0, sfdr or thd
       --f0 <HZ>                Fundamental of sfdr / thd
       --describe <LIST>        loudness, attack, decay[:DB], sustain:A..B, centroid[:A..B],
@@ -767,12 +793,16 @@ Sweeps and measures:
       --lufs-weights <G,...>   BS.1770 weight of each output
 
 Comparisons:
-      --compare <OTHER>        Compare with a second program, same excitation and window
+      --compare <OTHER>        Compare with a second program, same excitation and window;
+                               with --points, --sweep or --random, at every point: a row
+                               has, per output, max_abs, max_db, rms_db and first_beyond
       --ref <FILE>             Compare with saved samples (.npy, .wav, .f64, .f32)
       --set-a / --set-b <PATH=VALUE>  --set for FILE / OTHER only
       --tolerance <ABS>, --rel-tolerance <REL>  Accepted difference (default: bit equality)
       --tolerance-db <DB>      --rel-tolerance in decibels (-60 is 1e-3); every
-                               comparison then reports max_db, to 0.01 dB
+                               comparison then reports max_db, the largest difference
+                               against the reference's peak, and rms_db, the RMS of the
+                               difference against the reference's RMS, to 0.01 dB
       --compare-outputs <N,...>  Outputs compared
       --check <CHECK>          block[=N,...], reset, reinit=SR0[,SR1,...] (initialized
                                at SR0, run, initialized again at --sr), determinism,

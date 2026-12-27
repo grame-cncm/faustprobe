@@ -66,6 +66,7 @@ faustprobe --quiet -n 44100 --sr 48000 --check reinit=192000 filt.dsp  # init(48
 faustprobe --double --quiet --ref old.f64 --tolerance-db -60 filt.dsp  # within 1e-3 of the reference's peak
 faustprobe --quiet -n 441000 --segment 1 --non-finite report filt.dsp  # statistics of each second
 faustprobe --quiet --timeout 60 big.dsp                     # an error if it compiles for more than a minute
+faustprobe --quiet --cache /tmp/probe --set g=0.5 filt.dsp  # compiled by the first run, read back by the next ones
 ```
 
 `faustprobe --help` lists every option. Exit status: 0, 1 on an error (the
@@ -111,6 +112,26 @@ error [FRS-COMP-0008] compilation timeout (1s limit exceeded)
   main one. `runCli`, `runInMemory` and a browser run libfaust on the thread
   that calls them, and refuse `--timeout` other than 0, unless the `CliIO` given
   to `runCli` has a `watchCompilation` that can stop the run.
+
+### Many runs of one program: `--cache`
+
+Each run of the command copies the import directories into libfaust's file
+system, then compiles. With the checkout of a large library that takes seconds
+(2.0 s for `freeverb_demo_test` in a faustlibraries checkout with its builds,
+0.1 s of it to compile). `--cache DIR` keeps the WebAssembly of every program
+compiled and reads it back in the runs that would compile it again the same
+way, which then do neither (0.1 s). What is printed is the same.
+
+- A program is compiled again when something it is made of has changed: its
+  text, a library it imports, a new library that would now be found first, the
+  import directories, the compiler options, this package or faustwasm.
+- Several runs may share DIR at the same time. A damaged entry is compiled again.
+- DIR is created if needed and never cleaned: remove it when you are done. What
+  it holds is run: keep it yours.
+- `--time` and `--svg` need a compilation, and refuse it. The second compilation
+  of `--check determinism` is always a real one. A compile error is not kept.
+- `runInMemory` and a browser have no files to keep programs in, and refuse it,
+  unless the `CliIO` given to `runCli` has an `openCache`.
 
 ## Library
 
@@ -189,6 +210,7 @@ Lower level, the pieces are exported one by one:
 | Polyphony | `--nvoices`, `--note`, `--chord`, `--effect`, `--voice-stop-level`, the program's own `effect` | ported: faustwasm's polyphonic DSP renders them (below) |
 | Programs | `--eval EXPR` (repeatable), `-I`, `--process-name` / `-pn` | ported |
 | Time limit | `--timeout SECONDS` / `-timeout` | ported in the command (above); without the JSON report, as `--error-format json` is not |
+| Cache | `--cache DIR` | here and in the C++ port only (above): faust-rs's Cranelift JIT cannot give its code back |
 | Protocol | `--protocol impulse-test` | ported (with faust-rs's soundfile fixture) |
 | Provenance | the `provenance` object of the JSON documents, `-v --format json` | ported: `engine` is `"wasm"`, `libfaust` faustwasm's version |
 | Cost | `--time`, `--repeat N` | ported, but it times the WebAssembly engine of the host, not the Cranelift JIT: the numbers are not comparable with faust-rs's |
@@ -333,6 +355,7 @@ and with `npm test`.
   - 1 `--timeout` run with `--error-format json`, which is refused.
   - 1 polyphonic render whose effect has more outputs than the voices
     (`poly_widen.dsp`): faustwasm stops on an out-of-bounds memory access.
+- `--cache` is an option of the two ports on libfaust: faust-rs has none.
 - `--svg` with `--non-finite` or `--repeat` is refused with exit status 1, as
   this port refuses the other options of a render beside `--svg`; faust-rs's
   clap refuses them as usage errors (status 2).
@@ -496,6 +519,10 @@ not portable. The first two are in faustwasm 0.24.0:
     (`test/dsp/endless*.dsp`): each program of a command is stopped, in the
     evaluation or after it, with the whole report in a pipe; a render longer than
     the limit is not; a run within its limit is the run without the option.
+  - `test/cache.test.mjs`: `--cache`: what is read back and what is compiled
+    again (a changed source, option or library, a library that is now found
+    first, a damaged entry), the same output in every mode with an empty cache,
+    a full one and none.
   - `test/rust.test.mjs`: 152 commands run by both probes (oscillators, filters
     with `--freqresp`, envelopes, roughness, sharpness, pitch, bands,
     decays, clicks, noise, vibrato and tremolo with `--describe`, `--describe-every`,

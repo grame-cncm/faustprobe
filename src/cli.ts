@@ -9,6 +9,7 @@
  */
 
 import { compilerArgs, HELP, parseArgs, refuse, UsageError, verificationRequested, type Args } from './args.js';
+import type { ProgramCache } from './cache.js';
 import { decodeAudio, encodeAudio, outputFormat, type AudioFormat } from './audio.js';
 import { agrees, compare, firstBeyond, identical, type ChannelDiff, type Comparison, type Samples, type Tolerance } from './compare.js';
 import {
@@ -100,6 +101,12 @@ export interface CliIO {
      * another one can: the others leave it out, and `--timeout` is refused.
      */
     watchCompilation?(seconds: number, report: string): () => void;
+    /**
+     * `--cache`: the compiled programs kept in `dir`; `warn` writes a line on
+     * stderr. A host without files that outlive the run leaves it out, and
+     * `--cache` is refused.
+     */
+    openCache?(dir: string, warn: (line: string) => void): ProgramCache;
 }
 
 /** Runs the command; returns its exit status (0, 1 on any error, 2 on a usage error). */
@@ -131,6 +138,10 @@ export async function runCli(argv: string[], compiler: ProbeCompiler, io: CliIO)
         io.stderr(
             'faustprobe: --timeout needs a host that can stop a compilation: the faustprobe command does, `runCli` on the thread that calls it cannot'
         );
+        return 1;
+    }
+    if (args.cache !== null && !io.openCache) {
+        io.stderr('faustprobe: --cache needs a host with files to keep the programs in: the faustprobe command has them, `runCli` has those it is given');
         return 1;
     }
     try {
@@ -212,6 +223,8 @@ interface Compiled {
 
 class Cli {
     private readonly fmt: NumberFormat;
+    /** `--cache`. */
+    private cache: ProgramCache | null = null;
 
     constructor(
         private readonly args: Args,
@@ -247,8 +260,39 @@ class Cli {
         }
     }
 
+    /**
+     * Compiles `source`, the text of `file` or made from it, under the limit of
+     * `--timeout`, `program` being what its report names; or takes the program
+     * from the cache of `--cache`, unless it has to be compiled `anew`.
+     */
+    private async build(
+        program: string,
+        file: string,
+        source: { name: string; source: string; double: boolean; args: string[]; poly: boolean },
+        anew = false
+    ): Promise<Factory> {
+        const request = { ...source, hostDirs: [dirOf(file), ...this.args.importDirs] };
+        const kept = anew ? null : this.cache?.read(request);
+        if (kept) return kept;
+        const importDirs = this.io.importDirs(this.compiler, request.hostDirs);
+        // faustwasm's own cache does not look at the libraries: what is kept for
+        // later runs must be made from those that are recorded with it
+        if (anew || this.cache) clearFactoryCache(this.compiler);
+        const { name, double, args, poly } = source;
+        const factory = await this.limited(program, () => this.compiler.compile(name, source.source, { double, importDirs, args, poly }));
+        if (!anew) this.cache?.write(request, factory, this.compiler, importDirs);
+        return factory;
+    }
+
     /** Compiles a file (or the `--eval` program over it) in a width. */
-    async compileFile(path: string, double: boolean, evals: string[] = [], extra = compilerArgs(this.args), poly = false): Promise<Compiled> {
+    async compileFile(
+        path: string,
+        double: boolean,
+        evals: string[] = [],
+        extra = compilerArgs(this.args),
+        poly = false,
+        anew = false
+    ): Promise<Compiled> {
         let code: string;
         try {
             code = this.io.readText(path);
@@ -257,12 +301,11 @@ class Cli {
                 `error [FRS-SRC-0001] cannot read ${path}: ${(e as Error).message}\n  = note: path: ${path}\n  = help: check that the path exists and is a readable file`
             );
         }
-        const importDirs = this.io.importDirs(this.compiler, [dirOf(path), ...this.args.importDirs]);
         const name = stem(path);
         const evalProgram = evals.length ? new EvalProgram(code, evals) : null;
         const source = evalProgram ? evalProgram.source() : code;
         try {
-            const factory = await this.limited(path, () => this.compiler.compile(name, source, { double, importDirs, args: extra, poly }));
+            const factory = await this.build(path, path, { name, source, double, args: extra, poly }, anew);
             return { factory, eval: evalProgram, seconds: factory.compileSeconds };
         } catch (e) {
             let text = (e as Error).message.trim();
@@ -278,12 +321,10 @@ class Cli {
         if (!ev) return Array.from({ length: outputs }, (_, ch) => `out${ch}`);
         if (ev.exprs.length === 1) return ev.labels([outputs], outputs);
         const path = this.args.file!;
-        const importDirs = this.io.importDirs(this.compiler, [dirOf(path), ...this.args.importDirs]);
         let factory: Factory;
         try {
-            factory = await this.limited(path, () =>
-                this.compiler.compile(stem(path), ev.aritySource(), { double: true, importDirs, args: compilerArgs(this.args) })
-            );
+            const source = { name: stem(path), source: ev.aritySource(), double: true, args: compilerArgs(this.args), poly: false };
+            factory = await this.build(path, path, source);
         } catch (e) {
             throw new CompileError(ev.explain(stem(path), (e as Error).message.trim()));
         }
@@ -446,6 +487,16 @@ class Cli {
         if (a.effect !== null && a.nvoices === 0) throw new Error('--effect requires --nvoices > 0');
         if (a.processName !== 'process' && a.evals.length) {
             throw new Error('--process-name cannot be combined with --eval: the expressions are the program');
+        }
+        if (a.cache !== null) {
+            refuse(
+                [
+                    ['--time', a.time],
+                    ['--svg', a.svg !== null],
+                ],
+                (flag) => `--cache cannot be combined with ${flag}, which needs a compilation`
+            );
+            this.cache = this.io.openCache!(a.cache, (line) => this.io.stderr(line));
         }
         if (a.svg !== null) return this.runSvg();
         if (a.nvoices > 0) return this.runPoly();
@@ -1130,10 +1181,9 @@ class Cli {
         return this.fmt0();
     }
 
-    /** A second compilation of the subject, in a width, the compiler's cache bypassed. */
-    async recompile(double: boolean): Promise<Factory> {
-        clearFactoryCache(this.compiler);
-        return (await this.compileFile(this.args.file!, double, this.args.evals)).factory;
+    /** A second compilation of the subject, both caches bypassed: the compiler's and that of `--cache`. */
+    async recompile(): Promise<Factory> {
+        return (await this.compileFile(this.args.file!, this.args.double, this.args.evals, undefined, false, true)).factory;
     }
 
     // ---------------------------------------------------------------- --freqresp
@@ -1629,11 +1679,10 @@ class Cli {
             effect = factory;
         } else {
             const source = this.io.readText(a.file!);
-            const importDirs = this.io.importDirs(this.compiler, [dirOf(a.file!), ...a.importDirs]);
             const tryCompile = async (code: string) => {
                 try {
                     const name = 'faustprobe-effect';
-                    return await this.limited(name, () => this.compiler.compile(name, code, { double: a.double, importDirs, poly: true }));
+                    return await this.build(name, a.file!, { name, source: code, double: a.double, args: [], poly: true });
                 } catch {
                     return null;
                 }
@@ -2098,14 +2147,14 @@ class Verification {
                 verdict.lines.push(`# ${tag}: ${spec.frames} frames at ${check.rate} Hz, then init(${a.sr}) on the same instance`);
                 samples = this.cli.renderAsItIs(again, spec, fixed, tag);
             } else if (check.kind === 'determinism') {
-                const second = await this.cli.recompile(a.double);
+                const second = await this.cli.recompile();
                 const same = bytesEqual(wasmBytes(factory), wasmBytes(second));
                 verdict.lines.push(`# ${tag}: a second compilation gives ${same ? 'the same' : 'ANOTHER'} WebAssembly module`);
                 verdict.lines.push(`# ${tag}: rendered by a fresh instance of the second compilation`);
                 samples = this.cli.renderForComparison(Probe.instantiate(second, a.sr, spec.block), spec, fixed, tag);
                 limit = { abs: 0, rel: 0 };
             } else {
-                const otherWidth = await this.cli.recompile(!a.double);
+                const otherWidth = (await this.cli.compileFile(a.file!, !a.double, a.evals)).factory;
                 verdict.lines.push(
                     `# ${tag}: this render in ${a.double ? 'double' : 'single'} precision against the ${a.double ? 'single' : 'double'} one${
                         this.explicitTolerance ? '' : ' (a report: no tolerance given)'

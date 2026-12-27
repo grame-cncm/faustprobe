@@ -29,6 +29,8 @@ libfaust and the LLVM JIT) and this one.
   the others.
 - A fix of a behaviour the three share is checked in the other two, and made
   there too if they have the same fault.
+- `--cache` is in the two ports on libfaust only: the Cranelift JIT of
+  faust-rs cannot give its code back. It changes nothing of what is printed.
 - A change that stays in this port alone is a refactoring that leaves the
   output unchanged, a fix of a fault only this port has, or a limitation of
   faustwasm, listed in the README's differences.
@@ -43,6 +45,9 @@ libfaust and the LLVM JIT) and this one.
   Under `--timeout`, `main()` runs the command in a worker thread (`worker.ts`)
   and holds the timer itself (`timeout.ts`): libfaust blocks its thread, and a
   worker cannot end the process. `CliIO.watchCompilation` is the seam.
+  `cache.ts` holds the programs of `--cache`, behind `CliIO.openCache`
+  (`src/cache.ts`): a change of what decides the compiled program must change
+  its key.
 - `bin/faustprobe.js`: the command; runs `dist/node/cli.js`.
 - `src/cli.ts`: every mode of the command (`runCli(argv, compiler, io)`).
 - `src/args.ts`: option parsing, `HELP`, `NOT_PORTABLE` (options refused with
@@ -74,6 +79,7 @@ npm test        # build + node --test test/*.test.mjs
 - `test/freqresp.test.mjs`: the long-shift time-invariance check.
 - `test/timeout.test.mjs`: `--timeout`, by the command run as a process (the
   other tests run `runCli` in-process, where it is refused).
+- `test/cache.test.mjs`: `--cache`, what is read back and what is compiled again.
 - `test/rust.test.mjs`: the same commands run by this port and by faust-rs's
   probe (`FAUSTPROBE_RUST`, else `/usr/local/bin/faustprobe`, else `PATH`),
   compared number by number with a per-case tolerance. Skipped when faust-rs's

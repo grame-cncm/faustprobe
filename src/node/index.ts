@@ -11,6 +11,7 @@ import { FaustCompiler, LibFaust, instantiateFaustModuleFromFile } from '@grame/
 
 import { ProbeCompiler } from '../engine.js';
 import type { CliIO } from '../cli.js';
+import { openCache } from './cache.js';
 
 export * from '../index.js';
 
@@ -91,6 +92,7 @@ export function nodeIO(): CliIO {
         writeBytes: (p, data) => io(() => fs.writeFileSync(p, data)),
         mkdirp: (p) => fs.mkdirSync(p, { recursive: true }),
         importDirs: mirrorDirs,
+        openCache,
     };
 }
 

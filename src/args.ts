@@ -14,6 +14,8 @@ export interface Args {
     importDirs: string[];
     /** `--timeout SECONDS`: the limit of each compilation, 0 for none. */
     timeout: number;
+    /** `--cache DIR`: where compiled programs are kept from one run to the next. */
+    cache: string | null;
     sr: number;
     block: number;
     render: number;
@@ -94,6 +96,7 @@ function defaults(): Args {
         evals: [],
         importDirs: [],
         timeout: 0,
+        cache: null,
         sr: 44100,
         block: 64,
         render: 15000,
@@ -250,6 +253,7 @@ const VALUED = new Set([
     '--engine',
     '--opt-level',
     '--timeout',
+    '--cache',
     '--sr',
     '--block',
     '-n',
@@ -454,6 +458,9 @@ export function parseArgs(argv: string[]): Args {
                 break;
             case '--timeout':
                 a.timeout = usize('--timeout <SECONDS>', v);
+                break;
+            case '--cache':
+                a.cache = v;
                 break;
             case '--sr':
                 a.sr = usize(name, v);
@@ -724,6 +731,11 @@ Program:
                                status 1. Each program compiled has the whole limit (FILE,
                                the OTHER of --compare, an effect, the second compilation of
                                a --check), and the renders have none
+      --cache <DIR>            Keep the compiled programs in DIR, created if needed, and read
+                               them back instead of compiling again what has not changed: the
+                               program, its libraries, the compiler options, this tool. What
+                               is printed is the same. DIR is never cleaned, and what it holds
+                               is run: keep it yours. Not with --time nor --svg
   -v, --version                Print the version of the probe and of libfaust; with
                                --format json, the provenance document
 

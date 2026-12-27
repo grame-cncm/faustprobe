@@ -5,6 +5,7 @@
  * files.
  */
 
+export type { CompileRequest, ProgramCache } from './cache.js';
 export { ProbeCompiler, Probe, PolyProbe, renderSpec, adaptedEffectSource, bareEffectSource } from './engine.js';
 export type { Factory, CompileOptions, RenderSpec, PolyRenderSpec, PolyTarget } from './engine.js';
 export { runCli } from './cli.js';

@@ -83,7 +83,7 @@ npm test        # build + node --test test/*.test.mjs
 - `test/rust.test.mjs`: the same commands run by this port and by faust-rs's
   probe (`FAUSTPROBE_RUST`, else `/usr/local/bin/faustprobe`, else `PATH`),
   compared number by number with a per-case tolerance. Skipped when faust-rs's
-  probe is missing; some cases skip against older builds. Add a case here when
+  probe is missing, or when the one found is the C++ port; some cases skip against older builds. Add a case here when
   you port or change a behaviour.
 - `node tools/snapshots.mjs FAUST_RS_DIR` replays faust-rs's snapshot corpus
   (`crates/cranelift-ffi/tests/output/expected`) and sorts the runs; use it

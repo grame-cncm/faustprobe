@@ -532,7 +532,9 @@ not portable. The first two are in faustwasm 0.24.0:
     `--change-at`, errors), compared number by number, the `provenance` objects
     left out.
     faust-rs's probe is looked up as `FAUSTPROBE_RUST`, then
-    `/usr/local/bin/faustprobe`, then `faustprobe` on the PATH. A build that
+    `/usr/local/bin/faustprobe`, then `faustprobe` on the PATH; the C++ port,
+    installed under the same name, is not taken for it. Without one these cases
+    are skipped. A build that
     predates the BS.1770 descriptors skips the LUFS cases, one that predates
     `--non-finite`, `--repeat` and the provenance skips theirs, one that
     predates `--check reinit`, `--tolerance-db` and `--segment` too, one that

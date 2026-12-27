@@ -11,13 +11,28 @@ import { createNodeCompiler, nodeIO } from '../dist/node/index.js';
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const DSP = path.join(ROOT, 'test', 'dsp');
 
-/** faust-rs's probe: `FAUSTPROBE_RUST`, else `faustprobe` on the PATH or in /usr/local/bin. */
+/**
+ * faust-rs's probe: `FAUSTPROBE_RUST`, else `faustprobe` in /usr/local/bin or
+ * on the PATH. The C++ port installs itself there under the same name: what
+ * says it is another implementation is left out, and named in `NO_RUST`.
+ */
+const others = [];
 export const RUST = (() => {
-    const candidates = [process.env.FAUSTPROBE_RUST, '/usr/local/bin/faustprobe'].filter(Boolean);
-    for (const c of candidates) if (fs.existsSync(c)) return c;
     const which = spawnSync('which', ['faustprobe'], { encoding: 'utf8' });
-    return which.status === 0 ? which.stdout.trim() : null;
+    const candidates = [process.env.FAUSTPROBE_RUST, '/usr/local/bin/faustprobe', which.status === 0 && which.stdout.trim()];
+    for (const c of new Set(candidates.filter(Boolean))) {
+        if (!fs.existsSync(c)) continue;
+        // a build that predates the provenance prints none: it is faust-rs's
+        const said = spawnSync(c, ['-v', '--format', 'json'], { encoding: 'utf8' }).stdout;
+        const implementation = /"implementation": *"([^"]*)"/.exec(said)?.[1] ?? 'rust';
+        if (implementation === 'rust') return c;
+        others.push(`${c} is the ${implementation} one`);
+    }
+    return null;
 })();
+
+/** Why the tests against faust-rs's probe are skipped when there is none. */
+export const NO_RUST = `no faustprobe of faust-rs${others.length ? ` (${others.join(', ')})` : ''}: set FAUSTPROBE_RUST to one`;
 
 let compiler = null;
 export async function ts(args) {

@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { RUST, command, ts, rust, close } from './helpers.mjs';
+import { NO_RUST, RUST, command, ts, rust, close } from './helpers.mjs';
 
 const d = (f) => `test/dsp/${f}`;
 process.chdir(new URL('..', import.meta.url).pathname);
@@ -221,7 +221,7 @@ const KNOWS_TIMEOUT = RUST !== null && rust(['-n', '1', '--quiet', '--timeout', 
 const REFILLS_TABLES = RUST !== null && rust(['--quiet', '-n', '400', '--in', 'white:1', '--check', 'reset', d('table.dsp')]).status === 0;
 
 function skipOf(args, tolerance) {
-    if (!RUST) return 'faust-rs faustprobe is not installed';
+    if (!RUST) return NO_RUST;
     if (!REFILLS_TABLES && tolerance.table) {
         return `${RUST} leaves the rwtables as the last render wrote them: set FAUSTPROBE_RUST to a newer build`;
     }
@@ -270,7 +270,7 @@ for (const [name, args, tolerance] of CASES) {
     });
 }
 
-test('a file written by --out is read back by faust-rs --ref', { skip: RUST ? false : 'faust-rs faustprobe is not installed' }, async () => {
+test('a file written by --out is read back by faust-rs --ref', { skip: RUST ? false : NO_RUST }, async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'faustprobe-'));
     try {
         for (const ext of ['npy', 'wav', 'f64']) {

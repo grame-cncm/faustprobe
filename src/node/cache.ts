@@ -154,6 +154,10 @@ function* placesBefore(library: string, dirs: string[]): Generator<string> {
 /**
  * What compiles, by the size and the date of its files: this package, whose
  * version is the same from one commit to the next, and faustwasm.
+ *
+ * libfaust's files are named, not listed from their directory: faustwasm
+ * writes a module there each time it loads libfaust, removed at once, that
+ * another run would find in the list.
  */
 function toolStamp(): string {
     const wasm = path.dirname(createRequire(import.meta.url).resolve('@grame/faustwasm/package.json'));
@@ -161,10 +165,7 @@ function toolStamp(): string {
         fileURLToPath(new URL('../engine.js', import.meta.url)),
         fileURLToPath(new URL('../cli.js', import.meta.url)),
         path.join(wasm, 'dist', 'esm', 'index.js'),
-        ...fs
-            .readdirSync(path.join(wasm, 'libfaust-wasm'))
-            .sort()
-            .map((file) => path.join(wasm, 'libfaust-wasm', file)),
+        ...['js', 'data', 'wasm'].map((type) => path.join(wasm, 'libfaust-wasm', `libfaust-wasm.${type}`)),
     ];
     return files.map((file) => ((s) => `${file} ${s.size} ${s.mtimeMs}`)(fs.statSync(file))).join('\n');
 }

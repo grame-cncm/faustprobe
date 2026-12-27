@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
+import { createRequire } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { runCli } from '../dist/cli.js';
@@ -75,6 +76,23 @@ test('a program is compiled once for the same source, options and libraries', ()
         await run('compiled', '0,3.0', ...searched);
         write(file, 'process = *(library("level.lib").g * 4);');
         await run('compiled', '0,12.0', ...prog);
+    }));
+
+test('the module faustwasm writes to load libfaust, of another run, changes nothing', () =>
+    withCache(async ({ run }) => {
+        const prog = ['-n', '4', d('osc.dsp')];
+        const libfaust = path.dirname(createRequire(import.meta.url).resolve('@grame/faustwasm/libfaust-wasm/libfaust-wasm.js'));
+        // one that is there, and one removed between the list of the directory and its reading
+        const modules = ['there', 'gone'].map((what) => path.join(libfaust, `libfaust-wasm.test-${process.pid}-${what}.mjs`));
+        await run('compiled', '0,', ...prog);
+        try {
+            fs.writeFileSync(modules[0], '');
+            await run('kept', '0,', ...prog);
+            fs.symlinkSync(modules[1] + '.none', modules[1]);
+            await run('kept', '0,', ...prog);
+        } finally {
+            modules.forEach((file) => fs.rmSync(file, { force: true }));
+        }
     }));
 
 test('a damaged entry is compiled again', () =>

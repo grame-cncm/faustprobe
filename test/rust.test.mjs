@@ -59,6 +59,27 @@ const CASES = [
     ['--describe-every --nvoices', ['--double', '--nvoices', '2', '-n', '8820', '--quiet', '--note', '69@0..6000', '--describe', 'pitch,loudness', '--describe-pitch', '435', '--describe-every', '0.05', d('synth.dsp')], { rel: 1e-9, pitch: true }],
     ['--describe-every --nvoices --sweep, JSON', ['--double', '--nvoices', '2', '-n', '8820', '--format', 'json', '--note', '69@0', '--sweep', 'gain=0.25,0.5', '--describe', 'pitch', '--describe-pitch', '435', '--describe-every', '0.1', d('synth.dsp')], { rel: 1e-9, pitch: true }],
     ['pitch without --describe-pitch', ['--describe', 'loudness,pitch:0..0.1', d('note.dsp')], { rel: 0, pitch: true }],
+    ['--describe-outputs each', ['--double', '-n', '8820', '--in', 'zero', '--quiet', '--describe', 'loudness,decay,centroid,width,sample-peak', '--describe-outputs', 'each', d('pair.dsp')], { rel: 1e-9, abs: 1e-9, outputs: true }],
+    ['--describe-outputs each --describe-every', ['--double', '-n', '8820', '--in', 'zero', '--quiet', '--describe', 'band:1000,centroid,width', '--describe-outputs', 'each', '--describe-every', '0.1', d('pair.dsp')], { rel: 1e-9, abs: 1e-9, outputs: true }],
+    ['--describe-outputs each --sweep', ['--double', '-n', '8820', '--in', 'zero', '--sweep', 'turn=-1,0,1', '--describe', 'loudness,decay,width', '--describe-outputs', 'each', '--describe-every', '0.1', d('pair.dsp')], { rel: 1e-9, abs: 1e-9, outputs: true }],
+    ['--describe-outputs each, JSON', ['--double', '-n', '8820', '--in', 'zero', '--format', 'json', '--describe', 'loudness,width', '--describe-outputs', 'each', '--describe-every', '0.1', d('pair.dsp')], { rel: 1e-9, abs: 1e-9, outputs: true }],
+    ['--describe-outputs each --nvoices', ['--double', '--nvoices', '2', '-n', '8820', '--quiet', '--note', '69@0', '--describe', 'loudness,sample-peak', '--describe-outputs', 'each', d('synth.dsp')], { rel: 1e-9, outputs: true }],
+    ['a mid that cancels', ['--double', '-n', '8820', '--in', 'zero', '--quiet', '--set', 'turn=-1', '--describe', 'loudness', d('pair.dsp')], { rel: 1e-9, outputs: true }],
+    ['--compare --describe', ['--double', '-n', '8820', '--in', 'zero', '--quiet', '--compare', d('pair.dsp'), '--set-b', 'turn=1', '--describe', 'band:1000,centroid,decay,sample-peak', '--describe-outputs', 'each', '--describe-every', '0.1', d('pair.dsp')], { rel: 1e-9, abs: 1e-9, outputs: true }],
+    ['--describe-tolerance', ['--double', '-n', '8820', '--in', 'zero', '--quiet', '--compare', d('pair.dsp'), '--set-b', 'turn=0.001', '--describe', 'band:1000,centroid,loudness', '--describe-tolerance', '0.2,centroid=1%,loudness=0.01', d('pair.dsp')], { rel: 1e-9, abs: 1e-9, outputs: true }],
+    ['--describe-tolerance --tolerance-db', ['--double', '-n', '8820', '--in', 'zero', '--quiet', '--compare', d('pair.dsp'), '--set-b', 'turn=0.001', '--describe', 'band:1000', '--describe-tolerance', 'band=0.2', '--tolerance-db', '-60', d('pair.dsp')], { rel: 1e-9, abs: 1e-9, outputs: true }],
+    ['--describe-floor', ['--double', '-n', '8820', '--in', 'zero', '--quiet', '--compare', d('pair.dsp'), '--set-b', 'turn=1', '--describe', 'band:3150', '--describe-floor', '100', '--describe-tolerance', '0.2', d('pair.dsp')], { rel: 1e-9, abs: 1e-9, outputs: true }],
+    ['--describe-tolerance --compare-outputs', ['--double', '-n', '8820', '--in', 'zero', '--quiet', '--compare', d('pair.dsp'), '--set-b', 'turn=1', '--compare-outputs', '0', '--describe', 'loudness,sample-peak', '--describe-outputs', 'each', '--describe-tolerance', '0.2', d('pair.dsp')], { rel: 1e-9, abs: 1e-9, outputs: true }],
+    ['--describe-tolerance --sweep', ['--double', '--clamp', '-n', '882', '--compare', d('half_gain.dsp'), '--sweep', 'gain=0.2,0.6,1', '--describe', 'loudness', '--describe-tolerance', '0.2', d('osc.dsp')], { rel: 1e-9, abs: 1e-9, outputs: true }],
+    ['--describe-tolerance, JSON', ['--double', '-n', '8820', '--in', 'zero', '--compare', d('pair.dsp'), '--set-b', 'turn=1', '--format', 'json', '--describe', 'loudness,centroid,width', '--describe-every', '0.1', '--describe-tolerance', 'centroid=1%,loudness=6', d('pair.dsp')], { rel: 1e-9, abs: 1e-9, outputs: true }],
+    ['--describe-tolerance alone', ['--describe', 'loudness', '--describe-tolerance', '0.2', d('pair.dsp')], { rel: 1e-9, abs: 1e-9, outputs: true }],
+    ['--describe-tolerance of what is not asked', ['--double', '-n', '8820', '--in', 'zero', '--quiet', '--compare', d('pair.dsp'), '--describe', 'loudness', '--describe-tolerance', 'band=0.2', d('pair.dsp')], { rel: 1e-9, abs: 1e-9, outputs: true }],
+    ['band LO-HI', ['--double', '-n', '44100', '--quiet', '--in', 'white:1', '--describe', 'band:2000-5000,band:100-10000,band:1000-1010,noise-band:100-8000:0..0.9', '--describe-pitch', '440', d('meter.dsp')], { rel: 1e-9, abs: 1e-9, outputs: true }],
+    ['t60:LO-HI', ['--double', '-n', '44100', '--quiet', '--set', 'two=1', '--set', 't60=1', '--describe', 't60:300-600,t60:3000-5000,t60:300-600:0.1..0.9', d('fall.dsp')], { rel: 1e-9, abs: 1e-9, outputs: true }],
+    ['--compare --describe t60, in %', ['--double', '-n', '44100', '--quiet', '--compare', d('fall.dsp'), '--set-a', 't60=1', '--set-b', 't60=1.01', '--describe', 't60,band:300-600', '--describe-tolerance', 't60=2%,band:300-600=0.01', d('fall.dsp')], { rel: 1e-9, abs: 1e-9, outputs: true }],
+    ['band HI-LO', ['--describe', 'band:5000-2000', d('fall.dsp')], { rel: 1e-9, abs: 1e-9, outputs: true }],
+    ['a mid that cancels, --sweep', ['--double', '-n', '8820', '--in', 'zero', '--sweep', 'turn=-1,0,1', '--describe', 'loudness', d('pair.dsp')], { rel: 1e-9, outputs: true }],
+    ['a mid that cancels and is not read', ['--double', '-n', '8820', '--in', 'zero', '--quiet', '--set', 'turn=-1', '--describe', 'width,sample-peak', d('pair.dsp')], { rel: 1e-9, outputs: true }],
     ['--describe-pitch without a descriptor that reads it', ['--describe', 'loudness', '--describe-pitch', '440', d('note.dsp')], { rel: 0, more: true }],
     ['--describe-pitch, not a number', ['--describe', 'pitch', '--describe-pitch', '0x10', d('note.dsp')], { rel: 0, pitch: true }],
     ['--describe-pitch, a pitch out of what is followed', ['--describe', 'clarity', '--describe-pitch', 'inf', d('note.dsp')], { rel: 0, pitch: true }],
@@ -220,8 +241,15 @@ const KNOWS_TIMEOUT = RUST !== null && rust(['-n', '1', '--quiet', '--timeout', 
 /** Whether faust-rs's probe fills the `rwtable`s again at a reset (after 0.10.0). */
 const REFILLS_TABLES = RUST !== null && rust(['--quiet', '-n', '400', '--in', 'white:1', '--check', 'reset', d('table.dsp')]).status === 0;
 
+/** Whether faust-rs's probe knows --describe-outputs, --describe-tolerance and the bands LO-HI (after 0.11.0). */
+const KNOWS_OUTPUTS =
+    RUST !== null && rust(['-n', '441', '--describe-hop', '0.001', '--quiet', '--describe', 'loudness', '--describe-outputs', 'each', d('osc.dsp')]).status === 0;
+
 function skipOf(args, tolerance) {
     if (!RUST) return NO_RUST;
+    if (!KNOWS_OUTPUTS && tolerance.outputs) {
+        return `${RUST} predates --describe-outputs, --describe-tolerance and the bands LO-HI: set FAUSTPROBE_RUST to a newer build`;
+    }
     if (!REFILLS_TABLES && tolerance.table) {
         return `${RUST} leaves the rwtables as the last render wrote them: set FAUSTPROBE_RUST to a newer build`;
     }

@@ -28,6 +28,8 @@ export {
     stretches,
     extremes,
     missing,
+    readsTheMid,
+    midCancels,
     descriptorName,
     DEFAULT_DESCRIBE_SETTINGS,
 } from './describe.js';
@@ -42,12 +44,14 @@ export * as noise from './noise.js';
 export * as modulation from './modulation.js';
 export * as spectrum from './spectrum.js';
 export * as freqresp from './freqresp.js';
+export { differenceOf, floorOf, isLevel, limitAround, Tolerances, unitOf } from './likeness.js';
+export type { Limit, Unit } from './likeness.js';
 export { compare, agrees, firstBeyond } from './compare.js';
 export type { Samples, Tolerance, Comparison } from './compare.js';
 export { decodeAudio, encodeAudio, formatOf } from './audio.js';
 export { EvalProgram } from './eval.js';
 export { Measures } from './measure.js';
-export type { FollowedValues } from './measure.js';
+export type { DescribeOutputs, FollowedValues } from './measure.js';
 export { prettyJson, debugF64, displayF64 } from './number.js';
 export { VERSION } from './version.js';
 export { measure } from './measure-api.js';

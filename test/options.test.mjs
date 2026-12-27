@@ -91,7 +91,8 @@ test('--repeat and --non-finite are refused where they do not apply', async () =
 test('the descriptors of bands, clicks, noise and modulations are refused where they do not apply', async () => {
     const cases = [
         [['band:1100'], '`1100` is not a third-octave band in `band:1100`; they are 20, 25, 31.5, 40, '],
-        [['noise-band'], '`noise-band` needs the third-octave band it reads, in Hz: `noise-band:1000`, or `noise-bands` for those from 100 Hz to 10 kHz'],
+        [['noise-band'], '`noise-band` needs the band it reads, in Hz: a third octave (`noise-band:1000`), any other (`noise-band:2000-5000`), or `noise-bands` for the third octaves from 100 Hz to 10 kHz'],
+        [['band:5000-2000'], '`5000-2000` is not a band LO-HI in `band:5000-2000`: it takes 0 < LO < HI, in Hz'],
         [['click-at:0.1'], 'expected A..B (seconds) in `click-at:0.1`'],
         [['bands,band:500'], '`band:500` is given twice in `bands,band:500`'],
         [['band:16000', '--sr', '32000'], '`band:16000`: the band ends at 17783 Hz, above half the sample rate (32000 Hz)'],
@@ -187,4 +188,34 @@ test('measure() follows the descriptors in time and compares the pitch asked, as
     await assert.rejects(measure(compiler, { ...request, describePitch: undefined }), /compares the render with the pitch asked/);
     await assert.rejects(measure(compiler, { ...request, describe: 'loudness' }), /none is asked/);
     await assert.rejects(measure(compiler, { ...request, describeEvery: 1 }), /longer than the window/);
+});
+
+test('measure() reads each output by itself, as the command', async () => {
+    const compiler = await createNodeCompiler();
+    const request = {
+        code: fs.readFileSync(d('pair.dsp'), 'utf8'),
+        name: 'pair',
+        frames: 8820,
+        input: 'zero',
+        describe: 'loudness,centroid,width',
+        describeEvery: 0.1,
+        describeOutputs: 'each',
+    };
+    const measured = await measure(compiler, request);
+    const command = await ts(['--double', '-n', '8820', '--in', 'zero', '--format', 'json', '--describe', request.describe,
+        '--describe-every', '0.1', '--describe-outputs', 'each', d('pair.dsp')]);
+    const run = JSON.parse(command.stdout).runs[0];
+    assert.deepEqual(measured.describe, run.describe);
+    assert.deepEqual(measured.describeOutputs, run.describe_outputs);
+    assert.deepEqual(Object.keys(measured.describe), ['width']);
+    // 1 kHz at 0.5 on the left, 3 kHz at 0.25 on the right
+    assert.deepEqual(measured.describeOutputs.map((o) => Math.round(o.centroid)), [1000, 3000]);
+    assert.deepEqual(Object.keys(measured.describeEvery.descriptors), ['width']);
+    measured.describeEvery.outputs.forEach((output, ch) => {
+        assert.deepEqual(output.loudness.values, run.describe_every.outputs[ch].loudness.values);
+    });
+    // the mid otherwise, without the new keys
+    const { describe, describeOutputs } = await measure(compiler, { ...request, describeOutputs: undefined });
+    assert.deepEqual(Object.keys(describe), ['loudness', 'centroid', 'width']);
+    assert.equal(describeOutputs, undefined);
 });

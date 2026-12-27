@@ -4,6 +4,7 @@
  * the options that cannot be ported to faustwasm, refused with the reason.
  */
 
+import type { DescribeOutputs } from './measure.js';
 import { parseRustF64 } from './render.js';
 
 export type Format = 'csv' | 'ir' | 'json';
@@ -62,6 +63,11 @@ export interface Args {
     describePitch: string | null;
     /** `--describe-every SECONDS`. */
     describeEvery: number | null;
+    /** `--describe-outputs`. */
+    describeOutputs: DescribeOutputs;
+    /** `--describe-tolerance LIST` and `--describe-floor DB`, with `--compare` or `--ref`. */
+    describeTolerance: string | null;
+    describeFloor: number | null;
     lufsWeights: number[];
     ats: [string, string][];
     notes: string[];
@@ -136,6 +142,9 @@ function defaults(): Args {
         describeSpl: null,
         describePitch: null,
         describeEvery: null,
+        describeOutputs: 'mid',
+        describeTolerance: null,
+        describeFloor: null,
         lufsWeights: [],
         ats: [],
         notes: [],
@@ -288,6 +297,9 @@ const VALUED = new Set([
     '--describe-spl',
     '--describe-pitch',
     '--describe-every',
+    '--describe-outputs',
+    '--describe-tolerance',
+    '--describe-floor',
     '--lufs-weights',
     '--note',
     '--chord',
@@ -574,6 +586,18 @@ export function parseArgs(argv: string[]): Args {
             case '--describe-every':
                 a.describeEvery = float(name, v);
                 break;
+            case '--describe-tolerance':
+                a.describeTolerance = v;
+                break;
+            case '--describe-floor':
+                a.describeFloor = float(name, v);
+                break;
+            case '--describe-outputs':
+                if (v !== 'mid' && v !== 'each') {
+                    throw new UsageError(`error: invalid value '${v}' for '--describe-outputs <DESCRIBE_OUTPUTS>'\n  [possible values: mid, each]`);
+                }
+                a.describeOutputs = v;
+                break;
             case '--lufs-weights':
                 a.lufsWeights.push(...v.split(',').map((x) => float(name, x)));
                 break;
@@ -664,6 +688,9 @@ export function parseArgs(argv: string[]): Args {
         ['--describe-spl', '--describe'],
         ['--describe-pitch', '--describe'],
         ['--describe-every', '--describe'],
+        ['--describe-outputs', '--describe'],
+        ['--describe-tolerance', '--describe'],
+        ['--describe-floor', '--describe'],
         ['--lufs-weights', '--describe'],
         ['--fold', '--svg'],
         ['--fold-complexity', '--svg'],
@@ -785,8 +812,9 @@ Sweeps and measures:
                                width[:A..B], roughness[:A..B] (Daniel & Weber, asper),
                                sharpness[:A..B] (DIN 45692, acum), pitch[:A..B] (cents from
                                the pitch asked), clarity[:A..B] (0 to 1), band:HZ[:A..B]
-                               (third octave, dB), t60[:HZ][:A..B] (ISO 3382, s), bands,
-                               t60-bands and noise-bands[:A..B] (100 Hz to 10 kHz),
+                               (third octave, dB), t60[:HZ][:A..B] (ISO 3382, s),
+                               LO-HI for HZ being any other band, bands, t60-bands and
+                               noise-bands[:A..B] (100 Hz to 10 kHz),
                                click[:A..B] (dB), click-at[:A..B] (s), noise[:A..B] (beside
                                the partials, dB), noise-band:HZ[:A..B], vibrato[:A..B]
                                (cents), tremolo[:A..B] (dB), vibrato-rate[:A..B],
@@ -802,6 +830,16 @@ Sweeps and measures:
                                midi:PATH or hz:PATH says otherwise)
       --describe-every <S>     Also follow --describe on consecutive stretches of S seconds,
                                with the min and max of each descriptor and when
+      --describe-outputs <mid|each>  What --describe reads: the mid (the mean of the
+                               outputs), or each output by itself; those that read every
+                               output (width, click, click-at, the BS.1770 measures) are
+                               given once [default: mid]
+      --describe-tolerance <LIST>  With --compare or --ref, how far the descriptors may be
+                               from the reference's: VALUE for those in dB, NAME=VALUE
+                               (centroid=20, band=0.2) in their unit, NAME=VALUE%. Alone,
+                               it judges the descriptors, the samples are only reported
+      --describe-floor <DB>    How far under the reference the levels of two renders are
+                               told apart [default: 60]
       --lufs-weights <G,...>   BS.1770 weight of each output
 
 Comparisons:

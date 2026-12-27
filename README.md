@@ -157,6 +157,10 @@ r.describe.lufs;              // -9.03...
 const p = await measure(compiler, { code: source, set: { freq: 440 }, describe: 'pitch,loudness', describePitch: 440, describeEvery: 0.05 });
 p.describeEvery.descriptors.pitch;   // { values, min, minAt, max, maxAt, missing }
 
+// Each output by itself instead of their mean.
+const o = await measure(compiler, { code: source, describe: 'loudness,width', describeOutputs: 'each' });
+o.describeOutputs[0].loudness;       // width, which reads both, stays in o.describe
+
 // Or run the command itself over an in-memory file system.
 const run = await runInMemory(compiler, ['--double', '--format', 'json', '--sweep', 'freq=110,220', 'a.dsp'], {
   'a.dsp': source,
@@ -187,7 +191,7 @@ Lower level, the pieces are exported one by one:
 | `follow`, `extremes`, `missing`, `stretches` | the descriptors on consecutive stretches of a window (`--describe-every`), the lowest and the highest value of one and where they are, its stretches without a value |
 | `roughness`, `sharpness` | `(signal, sr, spl)`: the roughness of Daniel & Weber (1997), asper, and the sharpness of DIN 45692, acum, of a signal whose RMS of 1 is heard at `spl` dB SPL (below) |
 | `pitch` | `track(signal, asked, sr)`: the pitch played every 5 ms against the pitch asked at each sample; `pitch(frames)`, the median in cents, and `clarity(frames)`, the mean (below) |
-| `bands`, `clicks`, `noise`, `modulation` | the measures of the next descriptors (below): `power(signal, sr, hz)` and `t60(signal, sr, hop)` of a third-octave band, `track(channels, sr)` of the jumps, `split(signal, asked, sr, band)` of the noise, `vibrato(signal, asked, sr)` and `tremolo(signal, sr)` |
+| `bands`, `clicks`, `noise`, `modulation` | the measures of the next descriptors (below): `power(signal, sr, band)`, `filter(signal, sr, band)`, `t60(signal, sr, hop)`, a band being a nominal frequency or `[low, high]`, `track(channels, sr)` of the jumps, `split(signal, asked, sr, band)` of the noise, `vibrato(signal, asked, sr)` and `tremolo(signal, sr)` |
 | `bs1770`, `spectrum`, `freqresp` | K-weighting, gating, true peak; FFT, f0, SFDR, THD; transfer function from an impulse response and the linearity checks |
 | `compare`, `decodeAudio`, `encodeAudio` | sample comparison with tolerances; .wav / .npy / .f64 / .f32 |
 | `Schedule`, `parseNote`, `parseChord`, `parseAt`, `parsePoints` | the scheduled events and sweeps |
@@ -200,9 +204,9 @@ Lower level, the pieces are exported one by one:
 | Controls | `--set`, `--clamp`, `--list-params` (a JSON document with `--format json`), `--at FRAME PATH=VALUE` (sample-accurate) | ported |
 | Bargraphs | `--bargraphs`, the `# bargraph` lines | ported (read after every block, as faust-rs) |
 | Sweeps | `--sweep` (cartesian), `--points FILE`, `--random N[:SEED]`, `--change-at FRAME`, `--reduce rms\|peak\|energy\|dc\|f0\|sfdr\|thd`, `--f0` | ported |
-| Descriptors | `--describe` (loudness, attack, decay[:DB], sustain:A..B, centroid, width, roughness[:A..B], sharpness[:A..B], pitch[:A..B], clarity[:A..B], band:HZ[:A..B], bands[:A..B], t60[:HZ][:A..B], t60-bands[:A..B], click[:A..B], click-at[:A..B], noise[:A..B], noise-band:HZ[:A..B], noise-bands[:A..B], vibrato[:A..B], vibrato-rate[:A..B], tremolo[:A..B], tremolo-rate[:A..B], lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak), `--describe-hop`, `--describe-fft`, `--describe-spl`, `--describe-pitch`, `--describe-every`, `--lufs-weights` | ported |
+| Descriptors | `--describe` (loudness, attack, decay[:DB], sustain:A..B, centroid, width, roughness[:A..B], sharpness[:A..B], pitch[:A..B], clarity[:A..B], band:BAND[:A..B], bands[:A..B], t60[:BAND][:A..B], t60-bands[:A..B], click[:A..B], click-at[:A..B], noise[:A..B], noise-band:BAND[:A..B], noise-bands[:A..B], vibrato[:A..B], vibrato-rate[:A..B], tremolo[:A..B], tremolo-rate[:A..B], lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak; BAND is HZ or LO-HI), `--describe-hop`, `--describe-fft`, `--describe-spl`, `--describe-pitch`, `--describe-every`, `--describe-outputs mid\|each`, `--lufs-weights` | ported |
 | Frequency response | `--freqresp N[:FMIN:FMAX]`, `--settle`, `--linearity-tolerance`, with the homogeneity / time-invariance / superposition checks | ported, with a second time-invariance check over long shifts (below) |
-| Verification | `--compare` (at every point of a sweep too), `--ref`, `--set-a`, `--set-b`, `--tolerance`, `--rel-tolerance`, `--tolerance-db`, `--compare-outputs`, `--check block[=N,..]\|reset\|reinit=SR0[,..]\|width\|all` | ported (`reinit` calls the module's `init` on the instance) |
+| Verification | `--compare` (at every point of a sweep too), `--ref`, `--set-a`, `--set-b`, `--tolerance`, `--rel-tolerance`, `--tolerance-db`, `--compare-outputs`, `--describe-tolerance`, `--describe-floor`, `--check block[=N,..]\|reset\|reinit=SR0[,..]\|width\|all` | ported (`reinit` calls the module's `init` on the instance) |
 | | `--check determinism` | partly: a second compilation (faustwasm's factory cache cleared) rendered by a fresh instance in the same process; faust-rs renders in an independent process |
 | Failures | `--fail-above`, the non-finite report with the controls written by then, `--non-finite fail\|report` | ported |
 | Segments | `--segment SECONDS`: the statistics of each segment of the window | ported |
@@ -291,13 +295,70 @@ $ faustprobe --double -n 8820 --quiet --in zero --set cents=0 --at 4410 cents=-3
 A sweep's rows get `_min`, `_min_at`, `_max`, `_max_at` and `_missing` columns (the
 stretches without a value), JSON a `describe_every` object.
 
+## Each output instead of their mean
+
+Most descriptors read the mid, the mean of the outputs, which hides what differs from one
+to another: two outputs exchanged have the same mid, two opposite ones have none.
+`--describe-outputs each` reads them on each output by itself, as a program of that
+output alone. `width`, `click`, `click-at`, the BS.1770 loudnesses, `sample-peak` and
+`true-peak` read every output already, and are given once.
+
+```sh
+$ faustprobe --double -n 8820 --in zero --quiet --describe loudness,centroid,width --describe-outputs each test/dsp/pair.dsp
+# frames=8820 sr=44100 window=0..8820 (8820 frames)
+# out0: peak=0.4999968282268047 rms=0.35355339059327456 dc=-2.5426876527696328e-17 finite=yes peak_at=8368
+# out1: peak=0.24998572714134096 rms=0.17677669529663803 dc=-1.332550849709531e-17 finite=yes peak_at=7045
+# describe out0: loudness=-9.030899869919429 centroid=1000.000000049072
+# describe out1: loudness=-15.051499783199045 centroid=3000.0000000002633
+# describe width=2.4868995751603507e-14
+```
+
+A sweep's rows get a column per output, `loudness_out0`, `loudness_out1`; so do those of
+`--describe-every`, whose lines say `out0:` too. JSON gets a `describe_outputs` array, an
+object per output, beside `describe`, which keeps what is given once, and `describe_every`
+an `outputs` array. Without the option, a note says when the mid is more than 60 dB below
+the strongest output: they cancel, and its values say nothing of the sound.
+
+## The descriptors of two renders
+
+With `--describe`, `--compare` and `--ref` read the descriptors on both renders and give
+their differences. Two renders may differ by their samples and sound the same: single
+against double precision, a port that orders its operations differently.
+`--describe-tolerance` judges the descriptors in the place of the samples; with
+`--tolerance`, `--rel-tolerance` or `--tolerance-db` too, both are judged.
+
+```sh
+$ faustprobe --double -n 44100 --quiet --compare test/dsp/fall.dsp --set-a t60=1 --set-b t60=1.01 --describe t60,band:300-600 --describe-tolerance 0.2,t60=2% test/dsp/fall.dsp
+# frames=44100 sr=44100 window=0..44100 (44100 frames)
+# out0: peak=0.4980426887902298 rms=0.09511958878921703 dc=0.000180616729015659 finite=yes peak_at=25
+# describe t60=0.999717731106394 band:300-600=-21.509765033902042
+# compare: against test/dsp/fall.dsp (a report: --describe-tolerance judges the descriptors)
+# compare out0: max_abs=0.0018298423078947357 at frame 6490, max_rel=0.0036739247538544227, first difference: frame 1
+# compare describe: tolerance 0.2 dB, t60=2%, levels read down to -80.39138708214226 dB
+# compare describe: t60=0.999717731106394 vs 1.0096726288185793, diff=-0.009954897712185384 s, within tolerance
+# compare describe: band:300-600=-21.509765033902042 vs -21.45270762588146, diff=-0.05705740802058301 dB, within tolerance
+```
+
+The tolerances are a list: `VALUE` for every descriptor in dB, `NAME=VALUE` in the unit
+of the descriptor, for all those of a name (`band=0.5`) or for one (`band:1000=2`),
+`NAME=VALUE%` of the reference's value for what is in Hz or in seconds. A level is read
+down to `--describe-floor` dB (60) under the loudest output of the reference: below, two
+bands hold rounding and are as silent. A value that one render alone has not is beyond
+every tolerance. `--describe-every` adds the RMS and the largest of the differences over the
+stretches, which are not judged; a sweep the columns `NAME_diff`; JSON a `describe` array
+in `compare`.
+
 ## Bands, decays, clicks, noise, vibrato and tremolo
 
 - `band:HZ[:A..B]`, dB: the level of the mid in a third-octave band of IEC 61260,
   named by its nominal frequency, 20 to 20000 Hz. A full-scale sine reads -3.01 in
-  its band.
+  its band. Here and below, `LO-HI` in the place of `HZ` is any other band, by its
+  edges: `band:2000-5000`.
 - `t60[:HZ][:A..B]`, s: how long the mid, or a band of it, takes to fall by 60 dB,
-  the T30 of ISO 3382. `NaN` when it does not fall by 50 dB before the end.
+  the T30 of ISO 3382. `NaN` when it does not fall by 50 dB before the end. A sound that
+  is not heard that long is read at two instants, `band:300-600:0..0.2,band:300-600:0.6..0.8`:
+  it falls by 60 dB in `60 * 0.6` over the difference of the two. A reverberation is read
+  after its direct sound, `t60:1000:0.1..4`.
 - `click[:A..B]`, dB: the largest jump of an output against those from 2 to 50 ms
   around it: about 0 for what repeats, tens of dB for a cut or a step.
   `click-at[:A..B]`, s: when it is; `NaN` under 6 dB, where there is no click.
@@ -326,15 +387,15 @@ A pitch near 0 cents is the logarithm of a ratio near 1: it moves by up to 5e-12
 cents with the last digits of the samples. So does the level of a band that holds
 nothing but rounding: by 4e-7 dB at -233 dB.
 
-Measured on faust-rs's own snapshot corpus (474 recorded runs, replayed with
+Measured on faust-rs's own snapshot corpus (553 recorded runs, replayed with
 `node tools/snapshots.mjs`, the `provenance` objects left out of both sides)
 and with `npm test`.
 
-- **267 runs identical** byte for byte, **108 identical but for the last digits**
+- **317 runs identical** byte for byte, **131 identical but for the last digits**
   (within faust-rs's own cross-platform tolerance, 1e-9 relative / 1e-12
   absolute).
-- The 99 others:
-  - 44 `--train` / `--fd-check` runs: not portable.
+- The 105 others:
+  - 45 `--train` / `--fd-check` runs: not portable.
   - 16 programs that use the `upsampling` / `downsampling` primitives, which
     are faust-rs extensions libfaust 2.95.5 does not have.
   - 1 program libfaust refuses (`norm3`: its interval analysis rejects a delay
@@ -349,9 +410,10 @@ and with `npm test`.
   - 3 `--freqresp` runs whose numbers differ at the level of rounding noise (a
     stop band at -340 dB instead of -327 dB, a deviation of 1.3e-6 instead of
     1.7e-6 in single precision).
-  - 11 runs where clap's text differs: `--help`, `--version`, the `Usage:` line of
+  - 15 runs where clap's text differs: `--help`, `--version`, the `Usage:` line of
     a usage error, the "did you mean" tip.
   - 1 run with `--engine llvm` (`-v --format json`): not portable.
+  - 1 run with `--random` and `--svg`, refused with another status (below).
   - 1 `--timeout` run with `--error-format json`, which is refused.
   - 1 polyphonic render whose effect has more outputs than the voices
     (`poly_widen.dsp`): faustwasm stops on an out-of-bounds memory access.
@@ -511,7 +573,7 @@ not portable. The first two are in faustwasm 0.24.0:
     the passes of `--time --repeat` (the reported time is the fastest; the
     samples are those of a render without it), the refusals of `--repeat`,
     `--non-finite` and the descriptors of bands, clicks, noise and modulations;
-    and `measure()` with `describePitch` and `describeEvery`,
+    and `measure()` with `describePitch`, `describeEvery` and `describeOutputs`,
     against the command; a point of a sweep that does not read the `rwtable`
     the one before it wrote (`test/dsp/table.dsp`); the points of `--random`,
     and a point of a compared sweep against the same setting alone.
@@ -523,10 +585,10 @@ not portable. The first two are in faustwasm 0.24.0:
     again (a changed source, option or library, a library that is now found
     first, a damaged entry), the same output in every mode with an empty cache,
     a full one and none.
-  - `test/rust.test.mjs`: 152 commands run by both probes (oscillators, filters
+  - `test/rust.test.mjs`: 175 commands run by both probes (oscillators, filters
     with `--freqresp`, envelopes, roughness, sharpness, pitch, bands,
     decays, clicks, noise, vibrato and tremolo with `--describe`, `--describe-every`,
-    LUFS, polyphonic notes and chords, `--eval`, `--non-finite report`,
+    `--describe-outputs`, `--describe-tolerance`, LUFS, polyphonic notes and chords, `--eval`, `--non-finite report`,
     `--list-params --format json`, `--check reinit`, `--tolerance-db`,
     `--segment`, `--timeout`, `--compare` at the points of a sweep, `--random`,
     `--change-at`, errors), compared number by number, the `provenance` objects
@@ -542,7 +604,8 @@ not portable. The first two are in faustwasm 0.24.0:
     the `rwtable`s as the last render wrote them too, and one that
     predates `roughness`, `sharpness` and `--describe-spl`, `pitch`, `clarity`,
     `--describe-pitch` and `--describe-every`, or `band`, `t60`, `click`, `noise`,
-    `vibrato` and `tremolo`, or `--timeout`.
+    `vibrato` and `tremolo`, or `--timeout`, or `--describe-outputs`,
+    `--describe-tolerance` and the bands `LO-HI`.
 - `node tools/snapshots.mjs [FAUST_RS_DIR]` replays faust-rs's snapshot corpus
   and sorts the runs (`--show` writes the differing recordings, `--json` writes a
   report).

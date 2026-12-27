@@ -25,7 +25,7 @@ import {
 } from './engine.js';
 import { csvField, EvalProgram } from './eval.js';
 import * as fr from './freqresp.js';
-import { Measures, type Measured } from './measure.js';
+import { Measures, type Likeness, type Measured } from './measure.js';
 import {
     displayF64,
     f64,
@@ -454,6 +454,10 @@ class Cli {
                 describeSpl: a.describeSpl,
                 describePitch: a.describePitch,
                 describeEvery: a.describeEvery,
+                describeOutputs: a.describeOutputs,
+                describeTolerance: a.describeTolerance,
+                describeFloor: a.describeFloor,
+                comparing: a.compare !== null || a.reference !== null,
                 lufsWeights: a.lufsWeights,
                 f0: a.f0,
             },
@@ -789,13 +793,17 @@ class Cli {
                     ...(a.bargraphs ? bargraphPaths : []),
                     ...(report ? ['non_finite_frame', 'non_finite_out'] : []),
                     ...verification.header(probe.outputs),
+                    ...(verification.compares ? measures.likenessHeader(verification.outputs) : []),
                 ].join(',')
             );
         }
         const annotate = beside(!a.quiet || rowsAlone);
         const allClamps = [...clampsFixed, ...axisClamps.map(([, c]) => c)];
         if (rowsAlone) this.sayAll(annotate, allClamps.map(clampLine));
-        if (sweepCsv) this.sayAll(annotate, [...legend, ...verification.sweepHeading()]);
+        if (sweepCsv) {
+            const heading = verification.compares ? measures.likenessHeading(null, fmt) : [];
+            this.sayAll(annotate, [...legend, ...verification.sweepHeading(), ...heading]);
+        }
 
         const runs: Json[] = [];
         let silentPoints = 0;
@@ -806,6 +814,7 @@ class Cli {
         let verificationFailure: { row: number; failure: Disagrees } | null = null;
         let disagreeing = 0;
         const comparisons: Comparison[] = [];
+        const likenesses: Likeness[] = [];
         // the renders that turned non-finite, under `--non-finite report`
         let nonFiniteRenders = 0;
         const needSamples = verification.requested || measures.needsSamples() || out !== null;
@@ -898,13 +907,15 @@ class Cli {
                 point,
                 compiled.factory,
                 probe,
-                context
+                context,
+                { measures, measured: m, row: index }
             );
             if (verdict.failure !== null) {
                 disagreeing++;
                 verificationFailure ??= { row: index + 1, failure: verdict.failure };
             }
             if (verdict.comparison) comparisons.push(verdict.comparison);
+            if (verdict.likeness) likenesses.push(verdict.likeness);
             if (stats.timing) {
                 if (total) absorb(total, stats.timing);
                 else total = { ...stats.timing };
@@ -938,7 +949,7 @@ class Cli {
                 const row = [...applied.map(([, v]) => displayF64(v)), ...(measuresInRows ? measures.row(m, stats, fmt) : [])];
                 if (a.bargraphs) row.push(...bargraphs.map(([, v]) => fmt.sample(v)));
                 if (report) row.push(...(reported ? [String(reported.first.frame), String(reported.channel)] : ['', '']));
-                row.push(...comparisonRow(verdict.comparison, fmt));
+                row.push(...comparisonRow(verdict.comparison, fmt), ...measures.likenessRow(verdict.likeness, fmt));
                 this.io.stdout(row.join(','));
                 if (reported) this.sayAll(annotate, nonFiniteLines(reported, `row ${index + 1}: `));
             } else if (a.format === 'csv') {
@@ -968,7 +979,10 @@ class Cli {
         if (sweepCsv && silentPoints === points.length) {
             for (const note of this.silenceNotes(probe, plain.input)) this.say(annotate, `# note: ${note} (at every sweep point)`);
         }
-        if (sweepCsv) this.sayAll(annotate, [...measures.sweepNotes(measured), ...comparisonSummary(comparisons, fmt)]);
+        if (sweepCsv) {
+            const summary = [...comparisonSummary(comparisons, fmt), ...measures.likenessSummary(likenesses, fmt)];
+            this.sayAll(annotate, [...measures.sweepNotes(measured), ...summary]);
+        }
         if (a.format === 'json') {
             const doc = this.document();
             doc['frames'] = a.render;
@@ -2029,6 +2043,15 @@ interface Verdict {
     failure: Disagrees | null;
     /** The comparison with the second program or the saved render. */
     comparison: Comparison | null;
+    /** The same of the descriptors, under `--describe`. */
+    likeness: Likeness | null;
+}
+
+/** What a render is measured by, what it measured, and its place in a sweep. */
+interface MeasuredRender {
+    measures: Measures;
+    measured: Measured;
+    row: number;
 }
 
 class Verification {
@@ -2036,7 +2059,13 @@ class Verification {
     private readonly explicitTolerance: boolean;
     /** `--tolerance-db`: the relative tolerance, as given in decibels. */
     private readonly toleranceDb: number | null;
-    private readonly outputs: number[] | null;
+    /**
+     * Whether a sample beyond the tolerance fails the command, or is only
+     * reported: `--describe-tolerance` alone judges the descriptors instead.
+     */
+    private readonly judgesSamples: boolean;
+    /** `--compare-outputs`; null for all. */
+    readonly outputs: number[] | null;
 
     constructor(
         private readonly cli: Cli,
@@ -2054,8 +2083,14 @@ class Verification {
             rel: a.relTolerance ?? (a.toleranceDb !== null ? Math.pow(10, a.toleranceDb / 20) : 0),
         };
         this.explicitTolerance = a.tolerance !== null || a.relTolerance !== null || a.toleranceDb !== null;
+        this.judgesSamples = this.explicitTolerance || a.describeTolerance === null;
         this.toleranceDb = a.toleranceDb;
         this.outputs = a.compareOutputs.length ? a.compareOutputs : null;
+    }
+
+    /** Whether the points of a sweep are compared with a second program. */
+    get compares(): boolean {
+        return this.other !== null;
     }
 
     /** Whether `max_db` and `rms_db` go with a comparison. */
@@ -2065,6 +2100,7 @@ class Verification {
 
     /** The line that names the reference and the tolerance. */
     private heading(name: string): string {
+        if (!this.judgesSamples) return `# compare: against ${name} (a report: --describe-tolerance judges the descriptors)`;
         const relative = this.toleranceDb !== null ? `db=${displayF64(this.toleranceDb)}` : `rel=${displayF64(this.tolerance.rel)}`;
         return `# compare: against ${name}, tolerance abs=${displayF64(this.tolerance.abs)} ${relative}`;
     }
@@ -2088,9 +2124,10 @@ class Verification {
         point: Point,
         factory: Factory,
         probe: Probe,
-        context: (frame: number) => string
+        context: (frame: number) => string,
+        { measures, measured, row }: MeasuredRender
     ): Promise<Verdict> {
-        const verdict: Verdict = { lines: [], json: {}, failure: null, comparison: null };
+        const verdict: Verdict = { lines: [], json: {}, failure: null, comparison: null, likeness: null };
         if (!this.requested) return verdict;
         const fmt = this.cli.formatView;
         const a = this.cli.argsView;
@@ -2104,6 +2141,8 @@ class Verification {
                 };
             }
         };
+        // the descriptors beyond their tolerance: said when no sample is
+        let unlike: Disagrees | null = null;
         let reference: [string, Samples] | null = null;
         if (this.other) {
             const [path, other] = this.other;
@@ -2118,12 +2157,20 @@ class Verification {
                 throw new Error(`cannot compare with \`${name}\`: ${(e as Error).message}`);
             }
             verdict.lines.push(this.heading(name));
-            verdict.lines.push(...comparisonLines('compare', comparison, true, this.inDb, fmt));
+            verdict.lines.push(...comparisonLines('compare', comparison, this.judgesSamples, this.inDb, fmt));
             const json = comparisonJson(comparison, this.inDb) as { [k: string]: Json };
             json['reference'] = name;
+            if (measures.judges()) json['gate'] = this.judgesSamples;
             verdict.json['compare'] = json;
             verdict.comparison = comparison;
-            if (!agrees(comparison)) failed(`the render differs from \`${name}\` beyond the tolerance`, comparison);
+            if (this.judgesSamples && !agrees(comparison)) failed(`the render differs from \`${name}\` beyond the tolerance`, comparison);
+            verdict.likeness = measures.against(measured, samples.channels, row, this.outputs);
+            if (verdict.likeness) {
+                verdict.lines.push(...measures.likenessLines(verdict.likeness, fmt));
+                Object.assign(json, measures.likenessJson(verdict.likeness));
+                const first = measures.firstBeyond(verdict.likeness, fmt);
+                if (first !== null) unlike = { what: `the descriptors differ from \`${name}\` beyond the tolerance`, first };
+            }
         }
         const checksJson: Json[] = [];
         for (const check of this.checks) {
@@ -2177,6 +2224,7 @@ class Verification {
             if (gate && !agrees(comparison)) failed(`--${tag} failed: the render is not the same`, comparison);
         }
         if (checksJson.length) verdict.json['checks'] = checksJson;
+        verdict.failure ??= unlike;
         return verdict;
     }
 }

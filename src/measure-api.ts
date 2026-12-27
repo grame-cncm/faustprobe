@@ -9,15 +9,13 @@ import {
     checkDescriptors,
     checkEvery,
     checkPitch,
-    describe,
     descriptorName,
     DEFAULT_DESCRIBE_SETTINGS,
-    follow,
     parseDescriptors,
     stretches,
     type DescribeSettings,
 } from './describe.js';
-import { checkAsked, followedValues, startOf, type FollowedValues } from './measure.js';
+import { checkAsked, followedValues, readAll, readingsOf, startOf, type DescribeOutputs, type FollowedValues } from './measure.js';
 import { parseInput, type InputMode, type RenderStats } from './render.js';
 import { parseAt, parseChord, parseNote, Schedule } from './schedule.js';
 
@@ -50,6 +48,8 @@ export interface MeasureRequest {
     describePitch?: number;
     /** `--describe-every`: also follow the descriptors on consecutive stretches of so many seconds. */
     describeEvery?: number;
+    /** `--describe-outputs`: `each` reads every output by itself instead of their mean (`mid`, the default). */
+    describeOutputs?: DescribeOutputs;
     /** Single precision (as faust-rs's default) instead of double. */
     single?: boolean;
     /** Keep the window's samples in the result. */
@@ -64,8 +64,13 @@ export interface MeasureResult {
     bargraphs: Record<string, number>;
     /** Descriptor name to value (NaN when it has none). */
     describe: Record<string, number>;
-    /** With `describeEvery`: the start of each stretch, seconds from the window's start, and each descriptor followed. */
-    describeEvery?: { seconds: number; at: number[]; descriptors: Record<string, FollowedValues> };
+    /** With `describeOutputs: 'each'`: the descriptors read on each output, which are then not in `describe`. */
+    describeOutputs?: Record<string, number>[];
+    /**
+     * With `describeEvery`: the start of each stretch, seconds from the window's start, and each descriptor followed;
+     * `outputs` holds those read on each output, with `describeOutputs: 'each'`.
+     */
+    describeEvery?: { seconds: number; at: number[]; descriptors: Record<string, FollowedValues>; outputs?: Record<string, FollowedValues>[] };
     activeVoices?: number;
     samples?: Float64Array[];
 }
@@ -125,7 +130,6 @@ export async function measure(compiler: ProbeCompiler, request: MeasureRequest):
         bargraphs = Object.fromEntries(probe.bargraphs());
     }
     const samples = Array.from({ length: outputs }, (_, ch) => Float64Array.from(window[ch] ?? []));
-    const described: Record<string, number> = {};
     const { describePitch, describeEvery: every } = request;
     const measured = Math.max(frames - skip, 0);
     if (descriptors.length) checkDescriptors(descriptors, settings, outputs, measured, sr);
@@ -133,18 +137,25 @@ export async function measure(compiler: ProbeCompiler, request: MeasureRequest):
     if (every !== undefined) checkEvery(descriptors, every, measured, sr);
     if (describePitch !== undefined) checkPitch(descriptors, [{ from: 0, to: measured, hz: describePitch }], measured, sr);
     const asked = describePitch !== undefined ? new Float64Array(measured).fill(describePitch) : [];
-    if (descriptors.length) {
-        const values = describe(samples, sr, descriptors, settings, asked);
-        descriptors.forEach((d, i) => (described[descriptorName(d)] = values[i]));
-    }
-    const result: MeasureResult = { inputs, outputs, stats, bargraphs, describe: described };
+    const describeOutputs = request.describeOutputs ?? 'mid';
+    const readings = readingsOf(descriptors, describeOutputs, outputs);
+    const { described, followed } = readAll(readings, samples, sr, settings, asked, every ?? null);
+    const describedOn = (output: number | null): Record<string, number> =>
+        Object.fromEntries(readings.flatMap((r, i) => (r.output === output ? [[descriptorName(r.descriptor), described[i]]] : [])));
+    const each = describeOutputs === 'each' ? samples.map((_, ch) => ch) : null;
+    const result: MeasureResult = { inputs, outputs, stats, bargraphs, describe: describedOn(null) };
+    if (each) result.describeOutputs = each.map(describedOn);
     if (every !== undefined) {
-        const followed = follow(samples, sr, descriptors, settings, asked, every);
+        const followedOn = (output: number | null): Record<string, FollowedValues> =>
+            Object.fromEntries(
+                followed.flatMap((f) => (f.output === output ? [[descriptorName(f.descriptor), followedValues(f, every)]] : []))
+            );
         result.describeEvery = {
             seconds: every,
             at: Array.from({ length: stretches(measured, every, sr) }, (_, k) => startOf(k, every)),
-            descriptors: Object.fromEntries(followed.map((f) => [descriptorName(f.descriptor), followedValues(f, every)])),
+            descriptors: followedOn(null),
         };
+        if (each) result.describeEvery.outputs = each.map(followedOn);
     }
     if (activeVoices !== undefined) result.activeVoices = activeVoices;
     if (request.keepSamples) result.samples = samples;

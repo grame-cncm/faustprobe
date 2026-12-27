@@ -46,7 +46,7 @@ const CONSTANT = 4;
 export const SILENT = 1e-12;
 
 /** The transform for the pitch `asked`, and for `band`. */
-function transform(asked: number, band: number | null, sr: number): number {
+function transform(asked: number, band: bands.Band | null, sr: number): number {
     const periods = Math.ceil((PERIODS * sr) / asked);
     const n = nextPowerOfTwo(Math.max(periods, pitch.shortest([asked], sr) ?? 1));
     return band === null ? n : Math.max(n, bands.transform(band, sr));
@@ -56,7 +56,7 @@ function transform(asked: number, band: number | null, sr: number): number {
  * The fewest samples a stretch needs for one spectrum at every pitch of
  * `asked`; null when none of them is followed.
  */
-export function shortest(asked: ArrayLike<number>, band: number | null, sr: number): number | null {
+export function shortest(asked: ArrayLike<number>, band: bands.Band | null, sr: number): number | null {
     let longest: number | null = null;
     let last = NaN;
     for (let i = 0; i < asked.length; i++) {
@@ -109,7 +109,7 @@ export interface Noise {
  * The noise of `signal` against `asked`, the pitch asked at each of its samples,
  * over it or in `band`; null when nothing could be read.
  */
-export function split(signal: Float64Array, asked: Float64Array, sr: number, band: number | null): Noise | null {
+export function split(signal: Float64Array, asked: Float64Array, sr: number, band: bands.Band | null): Noise | null {
     let window: Float64Array = new Float64Array(0);
     let squares = 0;
     let noise = 0;

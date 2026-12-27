@@ -1,17 +1,21 @@
 /**
- * Third-octave bands: the level in one (`--describe band:HZ`) and how long it
- * rings (`--describe t60:HZ`). A port of faust-rs's `probe/bands.rs`.
+ * Bands: the level in one (`--describe band:HZ`) and how long it rings
+ * (`--describe t60:HZ`). A port of faust-rs's `probe/bands.rs`.
  *
  * The bands are those of IEC 61260-1:2014, named by their nominal frequency,
  * 20 Hz to 20 kHz: `1250` is centred on `1000 * 10^(1/10)` = 1258.9 Hz. A band
  * goes from its centre over `10^(1/20)` to its centre times it, so that the
  * bands touch and the powers of all of them add up to that of the sound.
+ * `LO-HI` is any other band, by its exact edges (`2000-5000`); its centre is
+ * `sqrt(LO HI)`.
  *
  * The level is the mean square of the sound in the band, dB: a full-scale sine
  * reads -3.01 dB in its band. It is read on power spectra of a periodic Hann
  * window, hop half of it, the transform being the shortest power of two that
  * puts 4 bins in the band (17 to 35 ms at 1 kHz, 0.17 to 0.35 s at 100 Hz). A
- * bin that crosses an edge counts for its share on each side.
+ * bin that crosses an edge counts for its share on each side. For `LO-HI`, the 4
+ * bins are in the narrower of the band and of the third octave that starts at
+ * `LO`: a wide band also needs a lower edge as sharp.
  *
  * The decay is the reverberation time of ISO 3382, T30: the energy left after
  * each instant (M. R. Schroeder's backward integration, JASA 37, 1965), from
@@ -27,6 +31,7 @@
  * as much as the sound's.
  */
 
+import { displayF64 } from './number.js';
 import { fft, nextPowerOfTwo } from './spectrum.js';
 
 /** The nominal frequencies of the bands, Hz. */
@@ -43,22 +48,33 @@ const BINS = 4;
 /** How far below the loudest frame the end of a decay must be, dB. */
 const FALL = 50;
 
-/** The exact centre of the band of nominal frequency `hz`. */
-export function centre(hz: number): number {
+/** A band: the nominal frequency of a third-octave one, or two edges, Hz. */
+export type Band = number | readonly [number, number];
+
+/** `1000`, `2000-5000`. */
+export function bandName(band: Band): string {
+    return typeof band === 'number' ? displayF64(band) : band.map(displayF64).join('-');
+}
+
+/** The exact centre of a band. */
+export function centre(hz: Band): number {
+    if (typeof hz !== 'number') return Math.sqrt(hz[0] * hz[1]);
     const place = Math.max(NOMINAL.indexOf(hz), 0);
     return 1000 * Math.pow(10, (place - REFERENCE) / 10);
 }
 
-/** The edges of the band of nominal frequency `hz`, Hz. */
-export function edges(hz: number): [number, number] {
+/** The edges of a band, Hz. */
+export function edges(hz: Band): [number, number] {
+    if (typeof hz !== 'number') return [hz[0], hz[1]];
     const half = Math.pow(10, 0.05);
     return [centre(hz) / half, centre(hz) * half];
 }
 
 /** The transform that reads the band `hz`, and so the fewest samples it needs. */
-export function transform(hz: number, sr: number): number {
+export function transform(hz: Band, sr: number): number {
     const [low, high] = edges(hz);
-    return nextPowerOfTwo(Math.ceil((BINS * sr) / (high - low)));
+    const width = typeof hz === 'number' ? high - low : Math.min(high - low, low * (Math.pow(10, 0.1) - 1));
+    return nextPowerOfTwo(Math.ceil((BINS * sr) / width));
 }
 
 /**
@@ -77,7 +93,7 @@ export function within(power: Float64Array, n: number, sr: number, [from, to]: [
 }
 
 /** The mean square of `signal` in the band `hz`. */
-export function power(signal: Float64Array, sr: number, hz: number): number {
+export function power(signal: Float64Array, sr: number, hz: Band): number {
     const n = transform(hz, sr);
     const hann = new Float64Array(n);
     for (let i = 0; i < n; i++) hann[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n);
@@ -100,7 +116,7 @@ export function power(signal: Float64Array, sr: number, hz: number): number {
 }
 
 /** `signal` through the band `hz`. */
-export function filter(signal: Float64Array, sr: number, hz: number): Float64Array {
+export function filter(signal: Float64Array, sr: number, hz: Band): Float64Array {
     const n = nextPowerOfTwo(2 * signal.length);
     const re = new Float64Array(n);
     re.set(signal);

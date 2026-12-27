@@ -78,10 +78,10 @@ export type Descriptor =
     | { kind: 'decay'; db: number }
     | { kind: 'sustain'; range: Range }
     | { kind: (typeof STRETCHED)[number]; range: Range | null }
-    /** `hz` is the nominal frequency of a third-octave band. */
-    | { kind: 'band' | 'noise-band'; hz: number; range: Range | null }
+    /** `hz` is the nominal frequency of a third-octave band, or the two edges of another. */
+    | { kind: 'band' | 'noise-band'; hz: bands.Band; range: Range | null }
     /** Of the whole mid when `hz` is null. */
-    | { kind: 't60'; hz: number | null; range: Range | null }
+    | { kind: 't60'; hz: bands.Band | null; range: Range | null }
     | { kind: 'lufs' }
     | { kind: 'lufs-momentary' }
     | { kind: 'lufs-short' }
@@ -96,7 +96,7 @@ export function descriptorName(d: Descriptor): string {
     let name: string = d.kind;
     if (d.kind === 'decay') name += `:${displayF64(d.db)}`;
     const hz = bandOf(d);
-    if (hz !== null) name += `:${displayF64(hz)}`;
+    if (hz !== null) name += `:${bands.bandName(hz)}`;
     const range = rangeOf(d);
     if (range !== null) name += `:${rangeText(range)}`;
     return name;
@@ -109,6 +109,14 @@ export function isBs1770Loudness(d: Descriptor): boolean {
 /** Whether it depends on the level the render is heard at, which `--describe-spl` sets. */
 function isPsychoacoustic(d: Descriptor): boolean {
     return d.kind === 'roughness' || d.kind === 'sharpness';
+}
+
+/**
+ * Whether it reads the mean of the outputs, so that `--describe-outputs` can
+ * have it read each output instead; the others read every output.
+ */
+export function readsTheMid(d: Descriptor): boolean {
+    return !isBs1770Loudness(d) && !['width', 'click', 'click-at', 'sample-peak', 'true-peak'].includes(d.kind);
 }
 
 /** Whether it compares the render with the pitch asked, which `--describe-pitch` gives. */
@@ -137,8 +145,8 @@ function shortestPitched(d: Descriptor, asked: ArrayLike<number>, sr: number): n
     }
 }
 
-/** The third-octave band it reads, if it reads one. */
-function bandOf(d: Descriptor): number | null {
+/** The band it reads, if it reads one. */
+function bandOf(d: Descriptor): bands.Band | null {
     return 'hz' in d ? d.hz : null;
 }
 
@@ -195,7 +203,7 @@ function shortestOf(d: Descriptor, settings: DescribeSettings, asked: ArrayLike<
 }
 
 const ACCEPTED =
-    'loudness, attack, decay[:DB], sustain:A..B, centroid[:A..B], width[:A..B], roughness[:A..B], sharpness[:A..B], pitch[:A..B], clarity[:A..B], band:HZ[:A..B], bands[:A..B], t60[:HZ][:A..B], t60-bands[:A..B], click[:A..B], click-at[:A..B], noise[:A..B], noise-band:HZ[:A..B], noise-bands[:A..B], vibrato[:A..B], vibrato-rate[:A..B], tremolo[:A..B], tremolo-rate[:A..B], lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak';
+    'loudness, attack, decay[:DB], sustain:A..B, centroid[:A..B], width[:A..B], roughness[:A..B], sharpness[:A..B], pitch[:A..B], clarity[:A..B], band:BAND[:A..B], bands[:A..B], t60[:BAND][:A..B], t60-bands[:A..B], click[:A..B], click-at[:A..B], noise[:A..B], noise-band:BAND[:A..B], noise-bands[:A..B], vibrato[:A..B], vibrato-rate[:A..B], tremolo[:A..B], tremolo-rate[:A..B], lufs, lufs-momentary, lufs-short, lra, sample-peak, true-peak, where BAND is HZ or LO-HI';
 
 const PLAIN = ['loudness', 'attack', 'lufs', 'lufs-momentary', 'lufs-short', 'lra', 'sample-peak', 'true-peak'];
 
@@ -235,17 +243,25 @@ function splitName(item: string): [string, string | null] {
     return colon < 0 ? [item, null] : [item.slice(0, colon), item.slice(colon + 1)];
 }
 
-/** `HZ`, `A..B` or `HZ:A..B`, each optional. */
-function parseBand(item: string, parameter: string | null): { hz: number | null; range: Range | null } {
+/** `BAND`, `A..B` or `BAND:A..B`, each optional; `BAND` is `HZ` or `LO-HI`. */
+function parseBand(item: string, parameter: string | null): { hz: bands.Band | null; range: Range | null } {
     if (parameter === null) return { hz: null, range: null };
     let [hz, stretch]: [string | null, string | null] = splitName(parameter);
     if (stretch === null && parameter.includes('..')) [hz, stretch] = [null, parameter];
     const range = stretch === null ? null : parseRange(item, stretch);
     if (hz === null) return { hz: null, range };
+    const dash = hz.indexOf('-');
+    if (dash >= 0) {
+        const [low, high] = [hz.slice(0, dash), hz.slice(dash + 1)].map((edge) => parseRustF64(edge.trim()));
+        if (low === null || high === null || !(0 < low && low < high && Number.isFinite(high))) {
+            throw new Error(`\`${hz}\` is not a band LO-HI in \`${item}\`: it takes 0 < LO < HI, in Hz`);
+        }
+        return { hz: [low, high], range };
+    }
     const band = parseRustF64(hz.trim());
     if (band === null || !bands.NOMINAL.includes(band)) {
         const names = bands.NOMINAL.map(displayF64).join(', ');
-        throw new Error(`\`${hz}\` is not a third-octave band in \`${item}\`; they are ${names} (Hz)`);
+        throw new Error(`\`${hz}\` is not a third-octave band in \`${item}\`; they are ${names} (Hz), and LO-HI is any other band`);
     }
     return { hz: band, range };
 }
@@ -280,7 +296,7 @@ function parseDescriptor(item: string): Descriptor {
             const { hz, range } = parseBand(item, parameter);
             if (hz === null) {
                 throw new Error(
-                    `\`${name}\` needs the third-octave band it reads, in Hz: \`${name}:1000\`, or \`${name}s\` for those from 100 Hz to 10 kHz`
+                    `\`${name}\` needs the band it reads, in Hz: a third octave (\`${name}:1000\`), any other (\`${name}:2000-5000\`), or \`${name}s\` for the third octaves from 100 Hz to 10 kHz`
                 );
             }
             return { kind: name, hz, range };
@@ -547,6 +563,21 @@ function midOf(channels: ArrayLike<number>[]): Float64Array {
         mid[i] = s / n;
     }
     return mid;
+}
+
+function energyOf(signal: ArrayLike<number>): number {
+    let sum = 0;
+    for (let i = 0; i < signal.length; i++) sum += signal[i] * signal[i];
+    return sum;
+}
+
+/**
+ * Whether the outputs cancel in their mean: the energy of the mid is more than
+ * 60 dB below that of the strongest output, and says nothing of the sound.
+ */
+export function midCancels(channels: ArrayLike<number>[]): boolean {
+    if (channels.length < 2) return false;
+    return energyOf(midOf(channels)) < 1e-6 * Math.max(...channels.map(energyOf));
 }
 
 function envelopeOf(signal: Float64Array, hop: number): number[] {

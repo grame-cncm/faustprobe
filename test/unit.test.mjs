@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { debugF32, debugF64, displayF64, jsonF64, prettyJson, f64 } from '../dist/number.js';
 import * as bands from '../dist/bands.js';
+import { Tolerances, differenceOf, limitAround, unitOf } from '../dist/likeness.js';
 import * as bs1770 from '../dist/bs1770.js';
 import * as clicks from '../dist/clicks.js';
 import {
@@ -15,8 +16,10 @@ import {
     descriptorName,
     extremes,
     follow,
+    midCancels,
     missing,
     parseDescriptors,
+    readsTheMid,
     stretches,
 } from '../dist/describe.js';
 import * as modulation from '../dist/modulation.js';
@@ -291,6 +294,20 @@ function followed(channels, text, hz, every) {
     return follow(channels, 32000, list, DEFAULT_DESCRIBE_SETTINGS, constant(hz, n), every);
 }
 
+test('--describe-outputs: which descriptors read the mid, and when it cancels', () => {
+    const every = parseDescriptors('width,click,click-at,lufs,lufs-momentary,lufs-short,lra,sample-peak,true-peak');
+    assert.ok(!every.some(readsTheMid));
+    assert.ok(parseDescriptors('loudness,attack,decay,t60,t60:1000,band:1000,centroid,roughness,sharpness,pitch,noise,tremolo').every(readsTheMid));
+    const left = Float64Array.from({ length: 1000 }, (_, i) => Math.sin(i / 7));
+    const times = (g) => left.map((x) => g * x);
+    assert.ok(midCancels([left, times(-1)]));
+    assert.ok(midCancels([left, times(-0.999)]));
+    assert.ok(!midCancels([left, times(-0.99)]));
+    assert.ok(!midCancels([left, left]));
+    assert.ok(!midCancels([left]), 'one output');
+    assert.ok(!midCancels([times(0), times(0)]), 'silence');
+});
+
 test('--describe-every: what changes is seen on its stretch', () => {
     // 440 Hz, 60 cents flat and half as loud from 0.4 to 0.5 s
     let phase = 0;
@@ -423,9 +440,44 @@ test('t60: a decay is as long as it is made, and what still rings has none', () 
     const x = made((t) => wave(250, t) * fall(1.5, t) + wave(4000, t) * fall(0.4, t), 2);
     for (const [hz, seconds] of [[250, 1.5], [4000, 0.4]]) {
         within(bands.t60(bands.filter(x, 48000, hz), 48000, 480) / seconds, 1, 0.02, `${hz} Hz`);
+        within(bands.t60(bands.filter(x, 48000, [0.8 * hz, 1.2 * hz]), 48000, 480) / seconds, 1, 0.02, `around ${hz} Hz`);
     }
     for (const y of [decay(2, 1), sine(440, 1, 1, 48000), constant(0, 48000)]) {
         assert.ok(Number.isNaN(bands.t60(y, 48000, 480)));
+    }
+});
+
+test('a band LO-HI holds what is between its edges', () => {
+    const wide = [100, 10000];
+    const level = (x, band) => dB(bands.power(x, 48000, band));
+    assert.deepEqual([bands.bandName(31.5), bands.bandName(wide)], ['31.5', '100-10000']);
+    within(level(sine(120, 1, 4, 48000), wide), -3.0103, 0.02, '120 Hz');
+    assert.ok(level(sine(60, 1, 4, 48000), wide) < -60, '60 Hz');
+    // four third octaves, and one band from the first edge to the last
+    const x = noise(96000);
+    const sum = [2000, 2500, 3150, 4000].reduce((all, hz) => all + bands.power(x, 48000, hz), 0);
+    within(level(x, [bands.edges(2000)[0], bands.edges(4000)[1]]), dB(sum), 0.02, 'the sum');
+    assert.deepEqual([bands.transform([1000, 1010], 48000), bands.transform([1000, 9000], 48000)], [32768, 1024]);
+    // the filter of a decay is that of the third octave of the same edges
+    const y = bands.filter(x, 48000, bands.edges(1000));
+    bands.filter(x, 48000, 1000).forEach((v, i) => assert.ok(Math.abs(v - y[i]) < 1e-12));
+});
+
+test('--describe-tolerance: the difference of two values, its floor and what a tolerance judges', () => {
+    const [level, centroid, one, all] = parseDescriptors('band:1000,centroid,band:500,loudness');
+    assert.deepEqual([unitOf(level), unitOf(centroid)], ['dB', 'Hz']);
+    assert.equal(differenceOf(level, -20, -23, -80), 3);
+    // both under the floor are the same level; one under it is read at the floor
+    assert.equal(differenceOf(level, -90, -Infinity, -80), 0);
+    assert.equal(differenceOf(level, -70, -Infinity, -80), 10);
+    assert.equal(differenceOf(centroid, NaN, NaN, -80), null);
+    assert.equal(differenceOf(centroid, NaN, 440, -80), Infinity);
+    const asked = [level, centroid, one, all];
+    const tolerances = new Tolerances('0.2,centroid=1%,band=0.5,band:500=1', asked);
+    assert.equal(tolerances.text(), '0.2 dB, centroid=1%, band=0.5 dB, band:500=1 dB');
+    assert.deepEqual(asked.map((d) => limitAround(tolerances.of(d), 1000)), [0.5, 10, 1, 0.2]);
+    for (const text of ['', 'x', '-1', '0.2,0.3', 'width=1', 'band=1%', 'centroid=x%', 'band:1e3=1,band:1000=2']) {
+        assert.throws(() => new Tolerances(text, asked), Error, text);
     }
 });
 
@@ -627,9 +679,11 @@ test('--describe: the bands, clicks, noise and modulations are named, and what t
     const names = (text) => parseDescriptors(text).map(descriptorName);
     const list = [
         'band:31.5', 'band:1000:0..1', 't60', 't60:0..1', 't60:500', 't60:500:0..1', 'click', 'click-at:0.1..0.2',
-        'noise', 'noise-band:12500', 'vibrato', 'vibrato-rate:0..1', 'tremolo', 'tremolo-rate',
+        'noise', 'noise-band:12500', 'vibrato', 'vibrato-rate:0..1', 'tremolo', 'tremolo-rate', 'band:2000-5000:0..1',
+        'noise-band:31.5-100', 't60:100-1000', 't60:200.5-300:0..1',
     ];
     assert.deepEqual(names(list.join()), list);
+    assert.deepEqual(names('t60:1e2-1e3'), ['t60:100-1000']);
     for (const [short, first, last] of [
         ['bands:0..1', 'band:100:0..1', 'band:10000:0..1'],
         ['t60-bands', 't60:100', 't60:10000'],
@@ -638,12 +692,14 @@ test('--describe: the bands, clicks, noise and modulations are named, and what t
         const all = names(short);
         assert.deepEqual([all.length, all[0], all[20]], [21, first, last]);
     }
-    for (const text of ['band', 'band:0..1', 'band:1050', 'band:1000:', 't60:1000:2', 't60:inf', 'noise-band', 'noise:1000', 'bands:1000', 'bands,band:1000', 'click:0.1']) {
+    for (const text of ['band', 'band:0..1', 'band:1050', 'band:1000:', 't60:1000:2', 't60:inf', 'noise-band', 'noise:1000', 'bands:1000', 'bands,band:1000', 'click:0.1', 'band:0-100', 'band:-100-200', 'band:200-100', 'band:100-100', 'band:100-', 'band:100-inf', 'band:100-200-300', 'band:100-200,band:1e2-2e2', 't60-bands:1000']) {
         assert.throws(() => parseDescriptors(text), Error, text);
     }
     const check = (text, window, sr = 48000) => () => checkDescriptors(parseDescriptors(text), DEFAULT_DESCRIBE_SETTINGS, 1, window, sr);
     assert.throws(check('noise-band:16000', 96000, 32000), /half the sample rate/);
     assert.throws(check('band:100', 4096), /needs 16384/);
+    assert.throws(check('band:1000-24001', 96000), /24001/);
+    assert.throws(check('band:100-10000', 4096), /needs 8192/);
     assert.throws(check('tremolo:0..0.5', 48000), /needs 24960/);
     assert.throws(check('t60:0..0.05', 48000), /needs 4800/);
     assert.throws(check('click', 4799), /a window of 4800/);

@@ -32,7 +32,7 @@ Faust libraries): no native Faust install.
 From the sources:
 
 ```bash
-npm install          # @grame/faustwasm 0.25.1, TypeScript; builds dist/
+npm install          # @grame/faustwasm 0.25.6, TypeScript; builds dist/
 npm test             # unit tests, and comparisons with faust-rs's faustprobe if installed
 ```
 
@@ -436,7 +436,7 @@ up to the rounding of `Math`. Before, this package ported an older
 only faded out, and the grid restarted at each event. `--voice-stop-level`
 must be in ]0, 0.01], as faustwasm requires. A voice with inputs that is stolen
 reads the second half of the block's inputs on its second half, from faustwasm
-0.24.0 on (0.23.3 gave it the first half twice). This package requires 0.25.1.
+0.24.0 on (0.23.3 gave it the first half twice). This package requires 0.25.6.
 
 **Mono renders keep the grid of blocks.** A plain render goes through
 faustwasm's `FaustOfflineProcessor`, which keeps the grid of `--block` frames
@@ -503,6 +503,9 @@ The probe renders with faustwasm's own renderers, through its public pieces:
 - Soundfiles get faust-rs's fixture (`sin(part + chan + 2πi/4096)`), given to
   faustwasm as its soundfile data: `Float64Array` samples in `-double`, which
   faustwasm's loader copies unrounded (`AudioData`, faustwasm 0.24.1).
+- MIDI metadata play no part in a render, but faustwasm reads them when it makes
+  the DSP: a number above 127 (`[midi:ctrl 200]`), which MIDI does not have, kept
+  the program from rendering until faustwasm 0.25.6.
 - `--check determinism` clears faustwasm's static factory cache
   (`FaustCompiler.gFactories`) to get a real second compilation, and compares
   the WebAssembly bytes.
@@ -575,7 +578,8 @@ not portable. The first two are in faustwasm 0.24.0:
     `--non-finite` and the descriptors of bands, clicks, noise and modulations;
     and `measure()` with `describePitch`, `describeEvery` and `describeOutputs`,
     against the command; a point of a sweep that does not read the `rwtable`
-    the one before it wrote (`test/dsp/table.dsp`); the points of `--random`,
+    the one before it wrote (`test/dsp/table.dsp`); a control mapped to a MIDI
+    number above 127 (`test/dsp/midi_high.dsp`); the points of `--random`,
     and a point of a compared sweep against the same setting alone.
   - `test/timeout.test.mjs`: `--timeout`, on programs that do not end
     (`test/dsp/endless*.dsp`): each program of a command is stopped, in the

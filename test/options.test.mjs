@@ -126,6 +126,18 @@ test('a point does not read the rwtable the one before it wrote', async () => {
     assert.equal(checked.status, 0, checked.stderr);
 });
 
+test('a control mapped to a MIDI number above 127 renders, mono and polyphonic', async () => {
+    // before faustwasm 0.25.6: "Cannot read properties of undefined"
+    const peak = (r) => {
+        assert.equal(r.status, 0, r.stderr);
+        const doc = JSON.parse(r.stdout);
+        return (doc.runs?.[0] ?? doc).channels[0].peak;
+    };
+    const args = ['-n', '128', '--in', 'zero', '--quiet', '--format', 'json'];
+    assert.equal(peak(await ts([...args, '--set', 'on=1', d('midi_high.dsp')])), 0.5);
+    assert.equal(peak(await ts([...args, '--nvoices', '2', '--note', '60@0..100', d('midi_high.dsp')])), 0.5);
+});
+
 test('the points of --random are on the steps of the ranges, and those of the seed', async () => {
     const rows = async (random) => {
         const r = await ts(['--double', '-n', '1', '--in', 'dc', '--random', random, '--reduce', 'peak', d('knobs.dsp')]);
